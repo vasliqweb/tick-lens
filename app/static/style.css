@@ -708,16 +708,73 @@ body.m dialog .list .it { padding: 12px 10px; font-size: 14px; }
 body.m dialog .dlg-foot button { min-height: 42px; padding: 0 16px; }
 body.m #toasts { left: 12px; right: 12px; bottom: calc(var(--m-tab) + 12px); max-width: none; }
 body.m #editor { position: fixed; inset: 46px 0 var(--m-tab) 0; height: auto; z-index: 70; }
+/* bar replay controls: full width above the time axis, clear of the pencil button, ✕ always visible */
+body.m .rp-bar { left: 62px; right: 8px; transform: none; bottom: 34px; overflow-x: auto; scrollbar-width: none; }
+body.m .rp-bar > * { flex-shrink: 0; }
+body.m .rp-bar .rp-select span { display: none; }
+body.m .rp-bar button { height: 38px; min-width: 38px; }
+body.m .rp-bar .rp-close { position: sticky; right: 0; background: var(--panel); }
+/* pop-ups opened from the More sheet: bottom sheets above the tab bar */
+body.m #layoutPop, body.m #savePop, body.m .cs-menu.m-pop { position: fixed; top: auto !important; left: 8px !important; right: 8px; bottom: calc(var(--m-tab) + 8px); width: auto; min-width: 0;
+  max-height: calc(100% - var(--m-tab) - 70px); overflow-y: auto; z-index: 85; border-radius: 14px; box-shadow: 0 -8px 30px rgba(0, 0, 0, .4); }
+body.m #layoutPop .lp-row button { min-width: 40px; min-height: 40px; }
+body.m #layoutPop .lp-sync { padding: 6px 0; }
+body.m #savePop .sp-it, body.m #savePop .sp-rec, body.m .cs-menu.m-pop .cs-mi { padding: 12px 16px; }
+/* chart settings dialog: section tabs on top, rows wrap */
+body.m .cs-body { flex-direction: column; }
+body.m .cs-nav { width: auto; flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 0 10px 6px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+body.m .cs-nav button { white-space: nowrap; padding: 8px 10px; gap: 6px; }
+body.m .cs-pane { padding: 0 14px 14px; }
+body.m .cs-row { flex-wrap: wrap; gap: 6px 12px; }
+body.m .cs-l { flex: 1 1 100%; }
+body.m .cs-row .cs-chk { min-width: 0; }
+body.m .cs-row select { min-width: 0; max-width: 100%; }
+body.m .cs-head { padding: 12px 14px; }
+body.m .cs-foot { padding: 10px 14px; }
+/* script editor: scrollable toolbar, console under the code */
+body.m .ed-bar { overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
+body.m .ed-bar > * { flex-shrink: 0; }
+body.m .ed-bar #edName { width: 120px; }
+body.m .ed-bar #edClose { position: sticky; right: 0; background: var(--panel); min-width: 40px; min-height: 36px; }
+body.m .ed-body { flex-direction: column; }
+body.m #edHelp { display: block; width: auto; border-left: 0; border-top: 1px solid var(--border); max-height: 30%; flex-shrink: 0; }
+body.m #edHelp > :not(#edConsole) { display: none; }
+body.m #edConsole { margin: 0; }
+body.m #edConsole:empty { display: none; }
+body.m #edHelp:has(#edConsole:empty) { display: none; }
+
+/* landscape phones: tab bar becomes a left rail, sheets slide in from the right, every pixel of height goes to the chart */
 @media (orientation: landscape) and (max-height: 500px) {
-  body.m { --m-tab: calc(44px + env(safe-area-inset-bottom)); }
-  body.m #mTabs button { flex-direction: row; gap: 6px; font-size: 12px; }
-  body.m #mTabs svg { width: 20px; height: 20px; }
-  body.m #watchlist, body.m #mSheet { left: auto; width: min(420px, 60vw) !important; max-height: calc(100% - var(--m-tab) - 8px); height: calc(100% - var(--m-tab) - 8px); border-radius: 14px 0 0 0; }
-  body.m #topbar { height: calc(40px + env(safe-area-inset-top)); }
-  body.m #rangeBar { display: none; }            /* landscape phones: every pixel of height goes to the chart */
+  body.m { --m-tab: 0px; --m-rail: calc(60px + env(safe-area-inset-left)); padding-bottom: 0; padding-left: var(--m-rail); }
+  body.m #mTabs { top: 0; bottom: 0; right: auto; width: var(--m-rail); height: auto; flex-direction: column; border-top: 0; border-right: 1px solid var(--border);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  body.m #mTabs button { gap: 1px; font-size: 9.5px; padding: 0; }
+  body.m #mTabs svg { width: 21px; height: 21px; }
+  body.m #mScrim { inset: 0 0 0 var(--m-rail); }
+  body.m #watchlist, body.m #mSheet { left: auto; right: 0; top: 0; bottom: 0; width: min(440px, 58vw) !important; height: auto; max-height: none;
+    border-radius: 14px 0 0 14px; border-bottom: 1px solid var(--border); padding-right: env(safe-area-inset-right); transform: translateX(110%); }
+  body.m #mSheet.m-on, body.m #watchlist.m-on { transform: none; }
+  body.m #mSheet .m-grab, body.m #watchlist .m-grab { display: none; }
+  body.m #mSheet .m-sh-head { padding-top: calc(10px + env(safe-area-inset-top)); }
+  body.m .m-grid { grid-template-columns: repeat(4, 1fr); }
+  body.m .m-grid button { padding: 9px 2px; }
+  body.m #tfs { grid-template-columns: repeat(5, 1fr); }
+  body.m #tfs button { padding: 9px 0; }
+  body.m #topbar { height: calc(38px + env(safe-area-inset-top)); }
+  body.m #symbolBtn { padding: 4px 10px; font-size: 14px; max-width: 40vw; }
+  body.m #mTfBtn { padding: 4px 10px; }
+  body.m #rangeBar { display: none; }
+  body.m #legend { max-width: calc(100% - 120px); }
   body.m #mPos { height: 32px; }
   body.m #mDrawFab { bottom: 34px; width: 40px; height: 40px; }
   body.m #mDrawHint { bottom: 38px; }
+  body.m.m-draw #drawBar { left: var(--m-rail); top: calc(38px + env(safe-area-inset-top)); bottom: 0; }
+  body.m #editor { inset: calc(38px + env(safe-area-inset-top)) 0 0 var(--m-rail); }
+  body.m #toasts { left: calc(var(--m-rail) + 12px); bottom: 12px; }
+  body.m #stickyAlerts { bottom: 12px; }
+  body.m dialog { width: min(640px, calc(100vw - var(--m-rail))); margin: auto 0 0 auto; max-height: 96vh; border-radius: 14px 14px 0 0; }
+  body.m dialog .dlg { max-height: 96vh; }
+  body.m #layoutPop, body.m #savePop, body.m .cs-menu.m-pop { left: auto !important; right: 8px; top: 8px !important; bottom: 8px; width: min(440px, 58vw); max-height: none; }
 }
 /* mobile: indicators */
 body.m #indList .it { align-items: center; gap: 8px; }

@@ -221,7 +221,12 @@ function buildMenu(items, x, y, level = 0, parentLeft = 0) {
 function openMenu(items, x, y) { closeMenu(); buildMenu(items, x, y); }
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".cs-menu")) closeMenu(); }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
-window.addEventListener("resize", closeMenu);
+// phones fire resize for the address bar, keyboard and our own layout nudges: only a width change (rotation) closes the menu there
+let menuW = window.innerWidth;
+window.addEventListener("resize", () => {
+  const w = window.innerWidth, widthChanged = w !== menuW; menuW = w;
+  if (!document.body.classList.contains("m") || widthChanged) closeMenu();
+});
 
 // in-app replacements for window.confirm / window.prompt (modal, themed, keyboard: Enter = OK, Esc = cancel)
 function modal({ title = "Confirm", message = "", ok = "OK", cancel = "Cancel", danger = false, input = null }) {

@@ -50,8 +50,15 @@ function closeAll() {
   sheet.classList.remove("m-on");
   scrim.classList.remove("m-on");
   if (restore) { restore(); restore = null; }
+  closePops();
   paintTabs();
   window.dispatchEvent(new Event("resize"));
+}
+// pop-ups opened from the More sheet (layout picker, layouts menu, chart-type menu) and the script editor
+function closePops() {
+  document.querySelectorAll("#layoutPop, #savePop, .cs-menu.m-pop").forEach((m) => m.remove());
+  const ed = $("#editor");
+  if (ed && !ed.classList.contains("hidden")) $("#edClose")?.click();
 }
 function openSide(pane) {          // sidebar panel (watchlist, trades, alerts, news…) as a bottom sheet
   if (restore) { restore(); restore = null; }
@@ -120,7 +127,29 @@ tfBtn.onclick = () => {
 // ------------------------------------------------------------------ "More" sheet: everything the compact bar hides
 const sideBtn = (p, label) => ({ label, icon: $(`#rail [data-p="${p}"]`)?.innerHTML || "", run: () => openSide(p) });
 const PLUG = svg('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>', 26);
-const clickBtn = (sel, label, iconSel) => ({ label, icon: $(iconSel || sel)?.querySelector("svg")?.outerHTML || PLUG, run: () => { closeAll(); $(sel)?.click(); }, sel });
+let popFromMore = 0;               // a desktop pop-up opened from the More sheet shows as a bottom sheet (its anchor button is hidden on phones)
+const clickBtn = (sel, label, iconSel) => ({ label, icon: $(iconSel || sel)?.querySelector("svg")?.outerHTML || PLUG, run: () => { closeAll(); popFromMore = Date.now(); $(sel)?.click(); }, sel });
+new MutationObserver((ms) => {
+  if (!isM()) return;
+  for (const m of ms) for (const n of m.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    if (n.id === "layoutPop" || n.id === "savePop" || (n.classList.contains("cs-menu") && Date.now() - popFromMore < 1500)) n.classList.add("m-pop");
+  }
+}).observe(document.body, { childList: true });
+// every choice in a pop-up closes it and shows the chart (sync switches in the layout picker stay: they are toggles)
+document.addEventListener("click", (e) => {
+  if (!isM()) return;
+  if (e.target.closest("#layoutPop button[data-id]")) setTimeout(() => $("#layoutPop")?.remove(), 120);
+}, true);
+// script editor: a successful "Add to chart" / "Update on chart" closes it so the result is visible
+{
+  let applied = 0;
+  $("#edApply")?.addEventListener("click", () => { applied = Date.now(); }, true);
+  const con = $("#edConsole");
+  if (con) new MutationObserver(() => {
+    if (isM() && applied && Date.now() - applied < 20000 && /^✓.*plot/.test(con.textContent)) { applied = 0; closePops(); }
+  }).observe(con, { childList: true, subtree: true, characterData: true });
+}
 function moreItems() {
   return [
     sideBtn("alerts", "Alerts"), sideBtn("news", "News"), sideBtn("tree", "Objects"), sideBtn("tech", "Technicals"),
@@ -150,6 +179,11 @@ tabs.onclick = (e) => {
   else if (t === "trade") cur === "side:trades" ? closeAll() : openSide("trades");
   else if (t === "more") openMore();
 };
+// picking a symbol in any sidebar sheet (hotlists, markets, alerts, trades…) goes straight back to the chart
+{
+  const pick0 = app.pick;
+  app.pick = (sym) => { const r = pick0(sym); if (isM() && cur && cur.startsWith("side:")) closeAll(); return r; };
+}
 // picking a symbol in the watchlist sheet goes straight back to the chart
 aside.addEventListener("click", (e) => {
   if (!isM() || cur !== "side:watchlist") return;
