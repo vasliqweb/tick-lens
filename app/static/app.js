@@ -1096,50 +1096,101 @@ function openTvLogin(reason = "") {
 }
 window.LTVTvLogin = openTvLogin;
 
-// Breeze connection: the Connect button logs in again (OTP via Telegram) and stores the new session token
+// Breeze connection: Connect logs in to ICICI (ICICI SMSes an OTP), the OTP is typed here (phones may auto-fill it)
 let bz = { connected: false };
+const bzOtpWait = () => bz.login?.stage === "otp";
 const bzPaint = () => {
   const b = $("#bzBtn"); if (!b) return;
   b.classList.toggle("hidden", !S.breezeOk);
   const feedBad = bz.connected && bz.feed?.failed > 0;
   b.dataset.st = bz.renewing ? "wait" : feedBad ? "err" : bz.connected ? "on" : bz.error ? "err" : "off";
-  b.title = bz.renewing ? "Breeze: waiting for the OTP on Telegram"
+  b.title = bzOtpWait() ? "Breeze: enter the OTP ICICI sent to your mobile · click"
+    : bz.renewing ? "Breeze: logging in…"
     : feedBad ? `Breeze connected, but the live tick feed is refused for ${bz.feed.failed} symbols (charts use polled 1m candles, no ticks recorded): ${bz.feed.error} · click to reconnect`
     : bz.connected ? "Breeze connected" + (bz.updated ? ` · token from ${bz.updated}` : "")
     : "Breeze not connected · click to connect";
 };
 const bzStatus = () => (EMBED ? Promise.resolve() : fetch("/api/breeze/status").then((r) => r.json()).then((d) => { bz = d; bzPaint(); }).catch(() => {}));
+const bzPost = async (path, body) => {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+  return j;
+};
 function openBreeze() {
   if (document.querySelector("#bzDlg")) return;
   const d = document.createElement("dialog");
   d.id = "bzDlg";
-  d.innerHTML = `<form method="dialog" class="dlg tv-login"><div class="dlg-head"><b>Breeze (ICICI Direct)</b><button value="cancel">✕</button></div><div class="tvl-body"></div></form>`;
+  d.innerHTML = `<form method="dialog" class="dlg tv-login bz-dlg"><div class="dlg-head"><b>Breeze (ICICI Direct)</b><button value="cancel">✕</button></div><div class="tvl-body"></div></form>`;
   document.body.appendChild(d);
   const body = d.querySelector(".tvl-body");
-  const paint = (msg = "", busy = false) => {
-    const st = busy || bz.renewing ? `${SPIN} Logging in… reply to the Telegram bot with the OTP ICICI sends you (90 s).`
+  let ac = null, timer = null, sending = false;
+  const stopOtp = () => { ac?.abort(); ac = null; clearInterval(timer); timer = null; };
+  const done = () => {
+    stopOtp(); bzPaint(); paint();
+    status("Breeze connected", "live");
+    quotes.clear(); sendWatch(); each("all", (c) => c.setSymbol(c.S.symbol));
+  };
+  const paint = (msg = "", busy = "") => {
+    if (bzOtpWait() && !busy) return paintOtp(msg);
+    stopOtp();
+    const st = busy ? `${SPIN} ${busy}`
       : bz.connected && bz.feed?.failed > 0 ? `<span class="bz-dot off"></span> Connected, but the live tick feed is refused for ${bz.feed.failed} symbols. Reconnect to restore ticks.`
       : bz.connected ? `<span class="bz-dot on"></span> Connected${bz.updated ? ` · token from ${esc(bz.updated)}` : ""}` : `<span class="bz-dot off"></span> Not connected`;
     const miss = bz.missing?.length ? `<p class="tvl-why">Add to .env first: ${bz.missing.map(esc).join(", ")}</p>` : "";
-    body.innerHTML = `<p>${st}</p>${miss}<p class="muted">Connect logs in to ICICI with your .env credentials and asks for the OTP on Telegram. The new session token is saved to .env.</p>
-      <div class="tvl-err">${esc(msg || bz.error || "")}</div>
-      <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.renewing || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
+    body.innerHTML = `<p>${st}</p>${miss}<p class="muted">Connect logs in to ICICI with your .env user id and password. ICICI sends an OTP to your mobile; enter it here. The new session token is saved to .env.</p>
+      <div class="tvl-err">${esc(msg || (busy ? "" : bz.error) || "")}</div>
+      <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
     body.querySelector(".primary").onclick = connect;
   };
+  const webOtp = "OTPCredential" in window && /Android/i.test(navigator.userAgent) && !!navigator.credentials;
+  const paintOtp = (msg = "") => {
+    stopOtp();
+    let left = bz.login?.expires_in || 0;
+    body.innerHTML = `<p>ICICI sent an OTP to your registered mobile.</p>
+      <label class="bz-otp"><input name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="OTP" aria-label="OTP"></label>
+      <p class="muted bz-left"></p>
+      <div class="tvl-err">${esc(msg || bz.login?.prompt || "")}</div>
+      <div class="dlg-foot"><button type="button" data-a="cancel">Cancel login</button><span class="spacer"></span><button type="button" class="primary">Verify</button></div>`;
+    const inp = body.querySelector("input"), btn = body.querySelector(".primary"), leftEl = body.querySelector(".bz-left");
+    const tickLeft = () => {
+      leftEl.textContent = left > 0 ? `Waiting ${left}s for the OTP${webOtp ? " · reading it from your SMS if your phone allows" : ""}` : "OTP time ran out. Press Connect again.";
+      if (left-- <= 0) { stopOtp(); btn.disabled = true; }
+    };
+    tickLeft(); timer = setInterval(tickLeft, 1000);
+    const send = async () => {
+      const otp = inp.value.replace(/\D/g, "");
+      if (sending || otp.length < 4) return;
+      sending = true; btn.disabled = inp.disabled = true; btn.innerHTML = SPIN + " Verifying…";
+      try {
+        bz = await bzPost("/api/breeze/otp", { otp });
+        if (bz.connected && !bzOtpWait()) return done();
+        bzPaint(); paint();
+      } catch (e) { await bzStatus(); paint(e.message); }
+      finally { sending = false; }
+    };
+    btn.onclick = send;
+    inp.oninput = () => { inp.value = inp.value.replace(/\D/g, ""); if (inp.value.length === 6) send(); };
+    inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } };
+    body.querySelector('[data-a="cancel"]').onclick = async () => { stopOtp(); bz = await bzPost("/api/breeze/cancel").catch(() => bz); bzPaint(); paint(); };
+    inp.focus();
+    if (webOtp) {                     // WebOTP: Android Chrome, HTTPS, and only SMS that end "@host #code"
+      ac = new AbortController();
+      navigator.credentials.get({ otp: { transport: ["sms"] }, signal: ac.signal })
+        .then((c) => { if (c?.code && !inp.value) { inp.value = c.code; send(); } }).catch(() => {});
+    }
+  };
   const connect = async () => {
-    paint("", true); bz.renewing = true; bzPaint();
+    paint("", "Logging in to ICICI…"); bz.renewing = true; bzPaint();
     try {
-      const r = await fetch("/api/breeze/connect", { method: "POST" });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
-      bz = j; bzPaint(); paint();
-      status("Breeze connected", "live");
-      quotes.clear(); sendWatch(); each("all", (c) => c.setSymbol(c.S.symbol));
+      bz = await bzPost("/api/breeze/connect");
+      if (bz.connected && !bzOtpWait()) return done();
+      bzPaint(); paint();
     } catch (e) { await bzStatus(); paint(e.message); }
   };
-  d.onclose = () => d.remove();
+  d.onclose = () => { stopOtp(); d.remove(); };
   d.showModal();
-  paint(); bzStatus().then(() => document.querySelector("#bzDlg") && paint());
+  paint(); bzStatus().then(() => document.querySelector("#bzDlg") && !sending && !body.querySelector(".spin") && paint());
 }
 if (!EMBED) { $("#bzBtn").onclick = openBreeze; setInterval(bzStatus, 30000); }
 

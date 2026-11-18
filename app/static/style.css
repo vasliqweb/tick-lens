@@ -453,6 +453,8 @@ body.m .ind-table .it-head button { padding: 6px 9px; font-size: 13px; }
 .toast { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-left: 4px solid var(--accent);
   border-radius: 6px; padding: 10px 12px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: pointer; }
 
+.bz-otp input { width: 100%; box-sizing: border-box; font-size: 22px; letter-spacing: 6px; text-align: center; padding: 8px; }
+.bz-left { font-size: 12px; margin: 6px 0 0; }
 #bzBtn .bz-dot, .bz-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
 #bzBtn[data-st="on"] .bz-dot, .bz-dot.on { background: var(--up); }
 #bzBtn[data-st="err"] .bz-dot { background: var(--down); }

@@ -55,6 +55,16 @@ async def _paper_engine():
     Engine.get().start()
 
 
+@app.on_event("startup")
+async def _breeze_monitor():
+    """Telegram alert at 09:00 and 22:00 IST when the Breeze session is dead (nothing else is sent)."""
+    from core.breeze import BreezeHub, CACHE, ROOT as BROOT, load_env
+    load_env()
+    if os.environ.get("BREEZE_API_KEY"):
+        from core.breeze_monitor import Monitor
+        app.state.breeze_monitor = asyncio.create_task(Monitor(BreezeHub.get(), BROOT / ".env", CACHE / "alerts.json").run())
+
+
 @app.middleware("http")
 async def no_stale_assets(request, call_next):
     """Make the browser revalidate the page and its scripts, so every chart frame runs the same (latest) code."""
@@ -209,13 +219,29 @@ def breeze_status():
 
 @app.post("/api/breeze/connect")
 async def breeze_connect():
+    """Start an ICICI login; ICICI SMSes the OTP and the reply says login.stage == "otp"."""
     from core.breeze import BreezeHub
     hub = BreezeHub.get()
     try:
-        await hub.reconnect()
+        return await hub.connect_start()
     except Exception as e:
         raise HTTPException(400, str(e)[:300])
-    return hub.status()
+
+
+@app.post("/api/breeze/otp")
+async def breeze_otp(otp: str = Body(..., embed=True)):
+    from core.breeze import BreezeHub
+    hub = BreezeHub.get()
+    try:
+        return await hub.connect_otp(otp)
+    except Exception as e:
+        raise HTTPException(400, str(e)[:300])
+
+
+@app.post("/api/breeze/cancel")
+def breeze_cancel():
+    from core.breeze import BreezeHub
+    return BreezeHub.get().connect_cancel()
 
 
 @app.get("/api/config")

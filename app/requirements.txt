@@ -10,4 +10,4 @@ requests
 breeze-connect
 websockets>=12
 browser-cookie3>=0.19
-playwright>=1.40          # Breeze auto-login (then: python -m playwright install chromium)
+playwright>=1.40          # Breeze Connect login (then: python -m playwright install chromium)

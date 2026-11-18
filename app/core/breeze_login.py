@@ -1,10 +1,13 @@
 """
-Breeze session renewal: Playwright fills the ICICI login page, the OTP comes back as a Telegram reply.
+Breeze login with the OTP typed in TickLens.
 
-  .env  BREEZE_API_KEY, BREEZE_USER_ID, BREEZE_PASSWORD, TELEGRAM_BOT_TOKEN, TELEGRAM_HOME_CHANNEL (or TELEGRAM_CHAT_ID)
+  .env  BREEZE_API_KEY, BREEZE_USER_ID, BREEZE_PASSWORD  (TELEGRAM_BOT_TOKEN + TELEGRAM_HOME_CHANNEL only for alerts)
   needs pip install playwright && python -m playwright install chromium
 
-renew() writes the new BREEZE_SESSION_TOKEN to .env and returns it. Tokens and OTPs are never logged.
+Connect -> start(): Playwright fills user id + password on the ICICI login page, ICICI sends the OTP by SMS and the
+headless page waits. The Connect dialog posts the OTP -> submit_otp() types it, reads the apisession token from the
+redirect, writes BREEZE_SESSION_TOKEN to .env. One login at a time; it is dropped after OTP_WAIT seconds.
+Tokens and OTPs are never logged.
 """
 from __future__ import annotations
 
@@ -16,16 +19,17 @@ import socket
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Awaitable, Callable, Dict, Optional
 from urllib.parse import parse_qs, quote, urlparse
 
 log = logging.getLogger("ltv.breeze.login")
 IST = timezone(timedelta(hours=5, minutes=30))
-OTP_WAIT = int(os.environ.get("BREEZE_OTP_WAIT", "90"))       # seconds to wait for the Telegram reply
+OTP_WAIT = int(os.environ.get("BREEZE_OTP_WAIT", "180"))      # seconds the login page waits for the OTP
+OTP_TRIES = 3                                                  # wrong OTPs allowed before the login is dropped
 SESSION_STAMP = "# BREEZE_SESSION_TOKEN last updated: "
 TOKEN_KEYS = ("apisession", "apisessiontoken", "API_Session", "API_SessionToken", "APISESSION", "APISESSIONTOKEN")
 HOST = os.environ.get("BREEZE_INSTANCE") or socket.gethostname()   # tells PC and server messages apart
-REQUIRED = ("BREEZE_API_KEY", "BREEZE_USER_ID", "BREEZE_PASSWORD", "TELEGRAM_BOT_TOKEN")
+REQUIRED = ("BREEZE_API_KEY", "BREEZE_USER_ID", "BREEZE_PASSWORD")
 
 
 def _read_env(path: Path) -> Dict[str, str]:
@@ -41,53 +45,23 @@ def _read_env(path: Path) -> Dict[str, str]:
 
 def missing_config(path: Path):
     env = _read_env(path)
-    miss = [k for k in REQUIRED if not env.get(k)]
-    if not (env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_CHAT_ID")):
-        miss.append("TELEGRAM_HOME_CHANNEL")
-    return miss
+    return [k for k in REQUIRED if not env.get(k)]
 
 
-class _Telegram:
-    def __init__(self, token: str, chat: str):
-        self.url = f"https://api.telegram.org/bot{token}"
-        self.chat = str(chat)
-        self.offset = 0
-
-    def send(self, text: str):
-        import requests
-        try:
-            requests.post(f"{self.url}/sendMessage", json={"chat_id": self.chat, "text": text}, timeout=10)
-        except Exception as e:
-            log.warning("Telegram send failed: %s", type(e).__name__)
-
-    def baseline(self):
-        """Skip replies sent before the OTP request."""
-        import requests
-        try:
-            res = requests.get(f"{self.url}/getUpdates", params={"timeout": 0}, timeout=10).json().get("result", [])
-            if res:
-                self.offset = res[-1]["update_id"]
-        except Exception:
-            pass
-
-    def wait_otp(self, timeout: int) -> Optional[str]:
-        import requests
-        end = time.time() + timeout
-        while time.time() < end:
-            wait = max(1, min(20, int(end - time.time())))
-            try:
-                d = requests.get(f"{self.url}/getUpdates", params={"offset": self.offset + 1, "timeout": wait}, timeout=wait + 10).json()
-            except Exception:
-                time.sleep(2)
-                continue
-            for u in d.get("result", []):
-                self.offset = max(self.offset, u["update_id"])
-                m = u.get("message") or {}
-                if str((m.get("chat") or {}).get("id", "")) == self.chat:
-                    hit = re.search(r"\b(\d{4,8})\b", m.get("text") or "")
-                    if hit:
-                        return hit.group(1)
-        return None
+def notify(env_path: Path, text: str) -> bool:
+    """One Telegram message; skipped (False) when Telegram is not configured."""
+    env = _read_env(env_path)
+    chat = env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_CHAT_ID")
+    if not (env.get("TELEGRAM_BOT_TOKEN") and chat):
+        return False
+    import requests
+    try:
+        requests.post(f"https://api.telegram.org/bot{env['TELEGRAM_BOT_TOKEN']}/sendMessage",
+                      json={"chat_id": str(chat), "text": f"TickLens ({HOST}): {text}"[:400]}, timeout=10)
+        return True
+    except Exception as e:
+        log.warning("Telegram send failed: %s", type(e).__name__)
+        return False
 
 
 def _token_from_url(url: str) -> Optional[str]:
@@ -98,7 +72,10 @@ def _token_from_url(url: str) -> Optional[str]:
     return None
 
 
-async def _browser_login(env: Dict[str, str], tg: _Telegram, shots: Path) -> str:
+OtpSource = Callable[[str], Awaitable[str]]     # (why we ask again, "" the first time) -> OTP digits
+
+
+async def _browser_login(env: Dict[str, str], get_otp: OtpSource, shots: Path) -> str:
     from playwright.async_api import async_playwright
     shots.mkdir(parents=True, exist_ok=True)
     url = f"https://api.icicidirect.com/apiuser/login?api_key={quote(env['BREEZE_API_KEY'])}"
@@ -114,6 +91,9 @@ async def _browser_login(env: Dict[str, str], tg: _Telegram, shots: Path) -> str
                     if m:
                         posted["token"] = m.group(1)
         page.on("request", on_request)
+
+        def found():
+            return _token_from_url(page.url) or posted.get("token")
         try:
             await page.goto(url, wait_until="networkidle", timeout=30000)
             await page.fill("#txtuid", env["BREEZE_USER_ID"])
@@ -121,42 +101,39 @@ async def _browser_login(env: Dict[str, str], tg: _Telegram, shots: Path) -> str
             chk = await page.query_selector("#chkssTnc")
             if chk and not await chk.is_checked():
                 await chk.check()
-            tg.baseline()
             await page.click("#btnSubmit")
             await asyncio.sleep(4)
-            tok = _token_from_url(page.url) or posted.get("token")
-            if tok:
-                return tok
-            tg.send(f"🔐 TickLens ({HOST}): Breeze session expired. Reply with the OTP ICICI just sent you "
-                    f"(waiting {OTP_WAIT}s).")
-            log.info("Breeze login: waiting up to %ss for the OTP on Telegram", OTP_WAIT)
-            otp = await asyncio.to_thread(tg.wait_otp, OTP_WAIT)
-            if not otp:
-                raise RuntimeError(f"no OTP reply on Telegram within {OTP_WAIT}s")
-            boxes = await page.query_selector_all('input[tg-nm="otp"]')
-            if len(boxes) >= len(otp):
-                for box, digit in zip(boxes, otp):
-                    await box.fill(digit)
-            else:
-                await page.evaluate("(v) => { const h = document.getElementById('hiotp'); if (h) h.value = v; }", otp)
-            await asyncio.sleep(1)
-            for sel in ("#btnSubmit", "#btnValidate", "#btnVerify", 'input[value*="Submit" i]', 'input[value*="Verify" i]',
-                        'button[type="submit"]'):
-                el = await page.query_selector(sel)
-                if el and await el.is_visible():
-                    await el.click()
-                    break
-            else:
-                await page.keyboard.press("Enter")
-            for _ in range(20):                                   # redirect carries ?apisession=
-                await asyncio.sleep(0.5)
-                tok = _token_from_url(page.url) or posted.get("token")
-                if tok:
-                    return tok
-            m = re.search(r"apisession[=:]\s*([A-Za-z0-9]+)", await page.inner_text("body"), re.I)
-            if m:
-                return m.group(1)
-            raise RuntimeError("login finished without a session token (wrong OTP?)")
+            if found():
+                return found()
+            why = ""
+            for _ in range(OTP_TRIES):
+                otp = await get_otp(why)                       # ICICI has sent the SMS; the TickLens dialog answers
+                boxes = await page.query_selector_all('input[tg-nm="otp"]')
+                if len(boxes) >= len(otp):
+                    for box, digit in zip(boxes, otp):
+                        await box.fill(digit)
+                else:
+                    await page.evaluate("(v) => { const h = document.getElementById('hiotp'); if (h) h.value = v; }", otp)
+                await asyncio.sleep(1)
+                for sel in ("#btnSubmit", "#btnValidate", "#btnVerify", 'input[value*="Submit" i]',
+                            'input[value*="Verify" i]', 'button[type="submit"]'):
+                    el = await page.query_selector(sel)
+                    if el and await el.is_visible():
+                        await el.click()
+                        break
+                else:
+                    await page.keyboard.press("Enter")
+                for _ in range(20):                               # redirect carries ?apisession=
+                    await asyncio.sleep(0.5)
+                    if found():
+                        return found()
+                m = re.search(r"apisession[=:]\s*([A-Za-z0-9]+)", await page.inner_text("body"), re.I)
+                if m:
+                    return m.group(1)
+                if not await page.query_selector('input[tg-nm="otp"], #hiotp'):
+                    break                                         # left the OTP page without a token
+                why = "ICICI did not accept that OTP. Check the SMS and try again."
+            raise RuntimeError("login finished without a session token (wrong or expired OTP?)")
         except Exception:
             try:
                 await page.screenshot(path=str(shots / "breeze_login_error.png"))
@@ -182,24 +159,89 @@ def _write_env(path: Path, token: str):
     path.write_text("".join(lines), encoding="utf-8")
 
 
-def notify(env_path: Path, text: str):
-    """One-off Telegram message (no OTP wait); silently skipped when Telegram is not configured."""
-    env = _read_env(env_path)
-    chat = env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_CHAT_ID")
-    if env.get("TELEGRAM_BOT_TOKEN") and chat:
-        _Telegram(env["TELEGRAM_BOT_TOKEN"], chat).send(f"TickLens ({HOST}): {text}"[:400])
+class LoginFlow:
+    """The one interactive login in progress. stage: idle | starting | otp | verifying."""
 
+    def __init__(self, login=None):
+        self._login = login or _browser_login
+        self.stage, self.prompt, self.expires = "idle", "", 0.0
+        self._otp: Optional[asyncio.Future] = None
+        self._asked = asyncio.Event()
+        self._task: Optional[asyncio.Task] = None
 
-async def renew(env_path: Path, shots: Path) -> str:
-    """Log in again, store the new token in .env and os.environ, return it."""
-    miss = missing_config(env_path)
-    if miss:
-        raise RuntimeError("Breeze auto-login needs " + ", ".join(miss) + " in .env")
-    env = _read_env(env_path)
-    tg = _Telegram(env["TELEGRAM_BOT_TOKEN"], env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_CHAT_ID"))
-    token = await _browser_login(env, tg, shots)        # caller decides whether a failure is worth a message
-    _write_env(env_path, token)
-    os.environ["BREEZE_SESSION_TOKEN"] = token
-    tg.send(f"✅ TickLens ({HOST}): Breeze session renewed.")
-    log.info("Breeze session token renewed")
-    return token
+    def state(self) -> dict:
+        left = max(0, int(self.expires - time.time())) if self.stage == "otp" else 0
+        return {"stage": self.stage, "prompt": self.prompt, "expires_in": left}
+
+    @property
+    def active(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def start(self, env_path: Path, shots: Path, wait: float = 45.0) -> dict:
+        """Begin a login; returns once ICICI asked for the OTP ({"stage": "otp"}) or the login ended
+        ({"stage": "done", "token": ...}). Raises on failure."""
+        if self.active:
+            if self.stage == "otp":
+                return self.state()
+            raise RuntimeError("a Breeze login is already starting")
+        miss = missing_config(env_path)
+        if miss:
+            raise RuntimeError("Breeze login needs " + ", ".join(miss) + " in .env")
+        env = _read_env(env_path)
+        self._asked = asyncio.Event()
+        self.stage, self.prompt = "starting", ""
+        self._task = asyncio.create_task(self._run(env, env_path, shots))
+        asked = asyncio.create_task(self._asked.wait())
+        done, _ = await asyncio.wait({self._task, asked}, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+        asked.cancel()
+        if self._task in done:
+            return {"stage": "done", "token": self._task.result()}      # raises the login error, if any
+        if not done:
+            self.cancel()
+            raise RuntimeError("the ICICI login page did not respond")
+        return self.state()
+
+    async def submit_otp(self, otp: str, wait: float = 40.0) -> dict:
+        otp = re.sub(r"\D", "", otp or "")
+        if not 4 <= len(otp) <= 8:
+            raise ValueError("enter the 4-8 digit OTP from the SMS")
+        if self.stage != "otp" or not self._otp or self._otp.done():
+            raise RuntimeError("no Breeze login is waiting for an OTP; press Connect again")
+        self.stage = "verifying"
+        asked = asyncio.Event()
+        self._asked = asked
+        self._otp.set_result(otp)
+        again = asyncio.create_task(asked.wait())
+        done, _ = await asyncio.wait({self._task, again}, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+        again.cancel()
+        if self._task in done:
+            return {"stage": "done", "token": self._task.result()}
+        if done:                                                    # wrong OTP, ICICI waits for another
+            return self.state()
+        self.cancel()
+        raise RuntimeError("ICICI did not answer after the OTP")
+
+    def cancel(self):
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self.stage, self.prompt, self.expires = "idle", "", 0.0
+
+    async def _ask(self, why: str) -> str:
+        self._otp = asyncio.get_running_loop().create_future()
+        self.stage, self.prompt, self.expires = "otp", why, time.time() + OTP_WAIT
+        self._asked.set()
+        log.info("Breeze login: waiting up to %ss for the OTP from the TickLens dialog", OTP_WAIT)
+        try:
+            return await asyncio.wait_for(self._otp, OTP_WAIT)
+        except asyncio.TimeoutError:
+            raise RuntimeError(f"no OTP entered within {OTP_WAIT}s; press Connect again") from None
+
+    async def _run(self, env, env_path: Path, shots: Path) -> str:
+        try:
+            token = await self._login(env, self._ask, shots)
+            _write_env(env_path, token)
+            os.environ["BREEZE_SESSION_TOKEN"] = token
+            log.info("Breeze session token renewed")
+            return token
+        finally:
+            self.stage, self.prompt, self.expires = "idle", "", 0.0

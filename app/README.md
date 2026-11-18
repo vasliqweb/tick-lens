@@ -34,6 +34,15 @@ Pick source **ICICI Breeze** in the symbol dialog and use NSE symbols (`RELIANCE
 (`NIFTY`, `CNXBAN`, `NIFFIN`, `CNXIT`). Timeframes 15m/1h/1W are resampled from 5m/30m/1D.
 History is cached in `cache/breeze/` (only finished days). Calls are limited to 90/min.
 
+**Daily login:** add `BREEZE_USER_ID` and `BREEZE_PASSWORD` to `.env`. The **Breeze** button → **Connect** logs in to
+ICICI, ICICI sends an OTP to your mobile, you type it in the dialog and the new `BREEZE_SESSION_TOKEN` is saved to `.env`.
+On phones the OTP box offers the SMS code from the keyboard (`autocomplete="one-time-code"`). An expired session never
+starts a login by itself.
+
+**Connection alerts:** with `TELEGRAM_BOT_TOKEN` + `TELEGRAM_HOME_CHANNEL` set, the app checks Breeze at 09:00 and
+22:00 IST and sends one Telegram message only if it is not connected (max 2 a day). `BREEZE_ALERT_TIMES=09:00,22:00`
+changes the times, `BREEZE_ALERTS=0` turns them off on a machine.
+
 **Index volume:** for `NIFTY` and `CNXBAN` the volume is the sum of the constituents' volume
 (list from NSE archives, built-in Nifty 50 fallback) plus live tick volume. The first load of a timeframe
 takes about a minute (50 stocks); later loads use the cache.
