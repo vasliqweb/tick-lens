@@ -382,6 +382,50 @@ function modify(t, focus = "sl") {
   f[focus]?.focus(); f[focus]?.select?.();
 }
 const setLevel = (id, k, v) => { const t = trades.find((x) => x.id === id); if (t) act(t, () => api(`/trades/${id}`, { method: "PATCH", body: { [k]: v } })); };
+// partial exit: lots for F&O, qty for cash (lotSize 1). The closed part becomes its own row in Closed (parentId).
+const isCash = (t) => t.kind === "CASH" || !(t.lotSize > 1);
+const exitPart = (t, qty) => act(t, async () => {
+  const r = await api(`/trades/${t.id}/exit`, { method: "POST", body: { reason: "market", price: ltpOf(t.symbol), qty } });
+  const c = r.partial; delete r.partial;
+  if (c) { trades.unshift(c); const m = `Partly exited: ${label(c)} @ ${fmt(c.exit)} (${money(c.pnl)}) · ${r.qty} still open`; stick(m, c.id); side.notify(m, "alert"); }
+  return r;
+});
+function exitDialog(t) {
+  const cash = isCash(t), lot = t.lotSize || 1, unit = cash ? "Qty" : "Lots", max = cash ? t.qty : t.lots;
+  const d = document.createElement("dialog");
+  d.className = "pt-dlg";
+  d.innerHTML = `<form method="dialog" class="dlg pt"><div class="dlg-head"><b>Exit · ${esc(t.symbol)}</b><button value="cancel">✕</button></div><div class="pt-body">
+    <p class="muted">${esc(label(t))}${cash ? "" : ` (${t.lots} lot${t.lots > 1 ? "s" : ""} × ${lot})`} @ ${fmt(t.entry)} · LTP <b class="pt-xltp">${fmt(ltpOf(t.symbol))}</b></p>
+    <div class="srow"><span>${unit} to close</span><span class="ctl"><input name="n" class="grow" type="number" min="1" max="${max}" step="1" value="${max}">
+      <span class="unit">of ${max}${cash ? "" : ` = <b class="pt-xq">–</b> qty`}</span></span></div>
+    <div class="pt-sum muted pt-xsum"></div><div class="tvl-err pt-err"></div>
+    <p class="muted pt-note">Market exit at the bid (long) / ask (short). The closed part is booked now and listed under Closed; the rest stays open with the same SL / target.</p></div>
+    <div class="dlg-foot"><button value="all" class="pt-xall">Exit all</button><span class="spacer"></span><button value="cancel">Cancel</button><button value="ok" class="primary danger">Exit</button></div></form>`;
+  document.body.appendChild(d);
+  const f = d.querySelector("form"), n = () => Math.floor(+f.n.value || 0);
+  const paint = () => {
+    const k = n(), q = k * lot, px = ltpOf(t.symbol), ok = k >= 1 && k <= max;
+    d.querySelector(".pt-xltp").textContent = fmt(px);
+    if (!cash) d.querySelector(".pt-xq").textContent = ok ? q : "–";
+    const p = ok && px != null ? sign(t) * (px - t.entry) * q : null;
+    d.querySelector(".pt-xsum").innerHTML = ok ? `Est. booked <b class="${cls(p)}">${money(p)}</b> · ${k === max ? "closes the whole position" : `${(max - k) * (cash ? 1 : lot)} qty stays open`}` : "";
+    d.querySelector(".pt-err").textContent = ok ? "" : `Enter 1 – ${max}`;
+    f.querySelector('button[value="ok"]').textContent = ok && k < max ? `Exit ${k} ${cash ? "qty" : `lot${k > 1 ? "s" : ""}`}` : "Exit";
+  };
+  f.n.addEventListener("input", paint);
+  const tick = setInterval(paint, 1000);
+  f.onsubmit = (e) => {
+    const v = e.submitter?.value;
+    if (v === "all") { exitMarket(t); return; }
+    if (v !== "ok") return;
+    const k = n();
+    if (!(k >= 1 && k <= max)) { e.preventDefault(); paint(); return; }
+    if (k === max) exitMarket(t); else exitPart(t, k * lot);
+  };
+  d.onclose = () => { clearInterval(tick); d.remove(); };
+  d.showModal();
+  paint(); f.n.focus(); f.n.select();
+}
 const exitMarket = (t) => act(t, () => api(`/trades/${t.id}/exit`, { method: "POST", body: { reason: "market", price: ltpOf(t.symbol) } }),
   t.status === "pending" ? `Cancelled ${label(t)}` : `Exited ${label(t)}`);
 
@@ -454,11 +498,11 @@ function condLine(t) {  // "Index Close" trades: the index condition, its trigge
 function row(t) {
   const px = ltpOf(t.symbol), p = pnlOf(t, px), base = t.entry ? t.entry * t.qty : null;
   const st = t.status === "pending" ? `${pendingText(t)} · waiting` : t.status === "cancelled" ? `Cancelled${t.exitReason && t.exitReason !== "cancelled" ? ` (${{ expired: "expired", invalidated: "SL before fill", missed: "target before fill" }[t.exitReason] || t.exitReason})` : ""}` :
-    t.status === "closed" ? `${fmt(t.entry)} → ${fmt(t.exit)} · ${{ sl: "SL hit", target: "Target hit", limit: "Exit limit", market: "Exited" }[t.exitReason] || t.exitReason}` :
-    `${fmt(t.entry)} → <b>${fmt(px)}</b>`;
+    t.status === "closed" ? `${fmt(t.entry)} → ${fmt(t.exit)} · ${{ sl: "SL hit", target: "Target hit", limit: "Exit limit", market: "Exited", partial: "Partial exit" }[t.exitReason] || t.exitReason}` :
+    `${fmt(t.entry)} → <b>${fmt(px)}</b>${t.origQty ? ` · ${t.qty} of ${t.origQty} open · booked <span class="${cls(t.booked)}">${money(t.booked)}</span>` : ""}`;
   const ix = t.engine === "server" && (t.status === "open" || t.status === "pending") ? `<span class="pt-chips">${t.cond?.phase === "armed" ? `<i data-a="level" title="Trigger level">⚡ ${esc(t.cond.under)} ${t.cond.dir} ${fmt(t.cond.level)}</i>` : ""}${t.idxSl != null ? `<i class="dn" data-a="idxSl" title="Index SL (candle close)">iSL ${fmt(t.idxSl)}</i>` : ""}${t.idxTarget != null ? `<i class="up" data-a="idxTarget" title="Index target">iTGT ${fmt(t.idxTarget)}</i>` : ""}</span>` : "";
   const chips = t.status === "open" || t.status === "pending" ? ix + `<span class="pt-chips">${t.sl != null ? `<i class="dn" data-a="sl">SL ${fmt(t.sl)}</i>` : '<i data-a="sl">+ SL</i>'}${t.target != null ? `<i class="up" data-a="target">TGT ${fmt(t.target)}</i>` : '<i data-a="target">+ TGT</i>'}${t.exitLimit != null ? `<i data-a="exitLimit">Exit @ ${fmt(t.exitLimit)}</i>` : ""}</span>` : "";
-  const acts = t.status === "open" ? `<button data-a="exitLimit" title="Exit at a limit price">Exit limit</button><button data-a="exit" class="pt-x" title="Exit now at market">Exit</button>`
+  const acts = t.status === "open" ? `<button data-a="exitLimit" title="Exit at a limit price">Exit limit</button><button data-a="exit" class="pt-x" title="${(isCash(t) ? t.qty : t.lots) > 1 ? `Exit all or part (${isCash(t) ? "qty" : "lots"}) at market` : "Exit now at market"}">Exit</button>`
     : t.status === "pending" ? '<button data-a="exit" class="pt-x" title="Cancel the limit entry">Cancel</button>' : '<button data-a="del" title="Delete">✕</button>';
   return `<div class="pt-row ${t.status}" data-id="${t.id}">
     <div class="pt-r1"><b class="${t.side === "buy" ? "up" : "dn"}">${t.side === "buy" ? "B" : "S"} ${t.qty}</b> <b class="pt-sym" data-a="pick" title="Open chart: ${esc(t.symbol)}">${esc(t.symbol)}</b>
@@ -475,7 +519,8 @@ function onPanelClick(e) {
   else if (a === "eye") act(t, () => api(`/trades/${t.id}`, { method: "PATCH", body: { show: !t.show } }));
   else if (["sl", "target", "exitLimit", "idxSl", "idxTarget", "level"].includes(a)) modify(t, a);
   else if (a === "exit") {
-    if (!document.body.classList.contains("m")) exitMarket(t);       // phones: confirm first (easy to mis-tap)
+    if (t.status === "open" && (isCash(t) ? t.qty : t.lots) > 1) exitDialog(t);      // more than 1 lot / qty: choose how much
+    else if (!document.body.classList.contains("m")) exitMarket(t);       // phones: confirm first (easy to mis-tap)
     else LTVSettings.confirm(`${t.status === "pending" ? "Cancel" : "Exit"} ${label(t)}${t.status === "pending" ? "" : " at market"}?`,
       { title: t.status === "pending" ? "Cancel order" : "Exit trade", ok: t.status === "pending" ? "Cancel order" : "Exit", danger: true }).then((ok) => ok && exitMarket(t));
   }

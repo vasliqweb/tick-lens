@@ -12,6 +12,7 @@ then the nearest strike the exchange actually lists for that expiry.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -79,7 +80,7 @@ def account_summary(trades: Optional[list] = None, acct: Optional[dict] = None) 
             continue
         if t["status"] == "closed":
             booked += t.get("pnl") or 0
-            orders += 2
+            orders += 1 if t.get("parentId") else 2     # a partial exit is one order; its entry is counted on the parent
         elif t["status"] == "open":
             orders += 1
             blocked += t["entry"] * t["qty"]
@@ -499,9 +500,11 @@ async def fill_pending(tid: str, body: dict = Body(...)):
 
 @router.post("/trades/{tid}/exit")
 async def exit_trade(tid: str, body: dict = Body(...)):
-    """reason: market | limit | sl | target. Breeze trades are always priced/confirmed with a fresh server quote."""
+    """reason: market | limit | sl | target. Breeze trades are always priced/confirmed with a fresh server quote.
+    qty (market exits only): close part of the position, in units (a whole number of lots for F&O)."""
     reason = body.get("reason", "market")
     t = _find(load(), tid)
+    part = _part_qty(t, body.get("qty")) if reason == "market" and t["status"] == "open" else None
     if t["status"] == "pending":                       # an unfilled limit entry is simply cancelled
         return _close(tid, None, "cancelled", None)
     if t["status"] != "open":
@@ -541,7 +544,51 @@ async def exit_trade(tid: str, body: dict = Body(...)):
         if not q:
             q = {"last": seen, "source": body.get("src") or "stream", "at": time.time()}
         q = {**q, "streamPrice": _num(body.get("price"), "price")}
+    if part:
+        return _close_part(tid, part, px, q)
     return _close(tid, px, reason, q)
+
+
+def _part_qty(t: dict, v) -> Optional[int]:
+    """Units to close for a partial exit; None = the whole position."""
+    if v in (None, ""):
+        return None
+    q = _num(v, "qty")
+    lot = int(t.get("lotSize") or 1)
+    if q != int(q) or int(q) % lot:
+        raise HTTPException(400, f"quantity must be a whole number of lots ({lot} each)" if lot > 1 else "quantity must be a whole number")
+    q = int(q)
+    if q > t["qty"]:
+        raise HTTPException(400, f"only {t['qty']} open")
+    return None if q == t["qty"] else q
+
+
+def _close_part(tid: str, qty: int, px: float, q: dict) -> dict:
+    """Book `qty` units at px as a closed child trade (parentId) and keep the rest open on the parent."""
+    with _lock:
+        all_ = load()
+        t = _find(all_, tid)
+        if t["status"] != "open":
+            return t
+        if qty >= t["qty"]:
+            raise HTTPException(409, f"only {t['qty']} open")
+        now, lot = time.time(), int(t.get("lotSize") or 1)
+        sign = 1 if t["side"] == "buy" else -1
+        pnl = round(sign * (px - t["entry"]) * qty, 2)
+        child = copy.deepcopy(t)
+        child.update(id="t" + uuid.uuid4().hex[:10], parentId=t["id"], qty=qty, lots=qty // lot, status="closed", show=False,
+                     exit=round(px, 4), exitAt=now, exitReason="partial", exitQuote=q, exitLimit=None, pnl=pnl)
+        child["events"].append({"t": now, "e": "closed", "price": child["exit"], "reason": "partial", "qty": qty})
+        t.setdefault("origQty", t["qty"])
+        t.update(qty=t["qty"] - qty, lots=(t["qty"] - qty) // lot)
+        t["booked"] = round((t.get("booked") or 0) + pnl, 2)
+        t["events"].append({"t": now, "e": "partial", "qty": qty, "price": child["exit"], "pnl": pnl, "child": child["id"]})
+        all_.insert(all_.index(t), child)
+        save(all_)
+    if t.get("engine") == "server":
+        from .paper_engine import Engine
+        Engine.get().changed()
+    return {**t, "partial": child}
 
 
 def _close(tid: str, px: Optional[float], reason: str, q: Optional[dict]) -> dict:
