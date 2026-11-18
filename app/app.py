@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.paper import router as paper_router
-from core.quotes import QuoteWatcher
+from core.quotes import QuoteWatcher, DepthWatcher
 from core.scripting import title_of
 from core.session import ChartSession
 
@@ -472,6 +472,7 @@ async def ws_endpoint(ws: WebSocket):
 
     sess = ChartSession(send)
     quotes = QuoteWatcher(send)
+    depth = DepthWatcher(send)
     try:
         while True:
             m = json.loads(await ws.receive_text())
@@ -498,6 +499,8 @@ async def ws_endpoint(ws: WebSocket):
                     asyncio.create_task(_safe(send, quotes.set(m.get("items", []))))
                     from core.candle_sync import SYNC
                     SYNC.watch(id(ws), m.get("items", []))
+                elif op == "depth":
+                    asyncio.create_task(_safe(send, depth.set(str(m["symbol"]), bool(m.get("on", True)))))
             except KeyError as e:
                 await send({"type": "error", "msg": f"missing field {e}"})
     except WebSocketDisconnect:
@@ -505,6 +508,7 @@ async def ws_endpoint(ws: WebSocket):
     finally:
         await sess.close()
         await quotes.close()
+        await depth.close()
         from core.candle_sync import SYNC
         SYNC.watch(id(ws), [])
 

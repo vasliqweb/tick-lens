@@ -693,6 +693,7 @@ function connect() {
     queue.length = 0;
     loadSymbol(false);
     sendWatch();
+    if (!EMBED) for (const w of depthOpen) send({ op: "depth", symbol: w, on: true });
     for (const ind of inds.values()) send({ op: "set_indicator", id: ind.id, code: ind.code, inputs: ind.inputs });
   };
   ws.onclose = () => { status("disconnected – retrying", "err"); setTimeout(connect, Math.min(1000 * 2 ** wsRetry++, 15000)); };
@@ -735,6 +736,7 @@ function connect() {
       case "more": more.busy = false; more.end = !!m.end; if (m.end && !rangeJob) status("No older data", "live"); rangeStep(m.n === 0); break;
       case "replay": rpOnStep(m); if (!m.end) status(`Replay · ${fmtRpTime(m.t)}`, "live"); break;
       case "quotes": onQuotes(m.items); break;
+      case "depth": onDepth(m); break;
       case "volume": onVolume(m); break;
       case "ind": { const i = inds.get(m.id); if (i) setIndPending(i, false); onIndicatorFull(m); break; }
       case "ind_tail": onIndicatorTail(m); break;
@@ -1208,13 +1210,70 @@ function renderWatchlist() {
     d.dataset.key = wkey(w);
     const src = srcFor(w), ex = exchOf(w);
     d.title = [w, ex, SRC_NAME[src] || src].filter(Boolean).join(" · ");
-    d.innerHTML = `<span class="sym"><span class="sym-n">${esc(w)}</span><span class="wl-tags">${exTag(ex)}<i class="src-tag ${src}" title="Streaming from ${SRC_NAME[src] || src}">${SRC_TAG[src] || src}</i></span></span><span class="q-last sk"></span><span class="q-chg sk"></span><span class="q-pct sk"></span>` +
+    const dp = canDepth(w);
+    d.innerHTML = `<span class="sym"><span class="sym-n">${esc(w)}</span>${dp ? `<button class="dp${depthOpen.has(w) ? " on" : ""}" title="Market depth (Breeze)" aria-label="Market depth">${DEPTH_ICON}</button>` : ""}<span class="wl-tags">${exTag(ex)}<i class="src-tag ${src}" title="Streaming from ${SRC_NAME[src] || src}">${SRC_TAG[src] || src}</i></span></span><span class="q-last sk"></span><span class="q-chg sk"></span><span class="q-pct sk"></span>` +
       `<button title="Remove from watchlist" class="rm">✕</button>`;
     d.onclick = () => each("symbol", (c) => c.setSymbol(w));
-    d.querySelector(".rm").onclick = (e) => { e.stopPropagation(); S.watchlist.splice(i, 1); save(); renderWatchlist(); sendWatch(); };
+    d.querySelector(".rm").onclick = (e) => { e.stopPropagation(); if (depthOpen.has(w)) toggleDepth(w, false); S.watchlist.splice(i, 1); save(); renderWatchlist(); sendWatch(); };
+    if (dp) d.querySelector(".dp").onclick = (e) => { e.stopPropagation(); toggleDepth(w); };
     box.appendChild(d);
     paintQuote(d, quotes.get(wkey(w)), false);
+    if (dp && depthOpen.has(w)) { const p = depthPanel(w); box.appendChild(p); paintDepth(p, depthData.get(w)); }
   });
+  for (const w of [...depthOpen]) if (!S.watchlist.includes(w) || !canDepth(w)) toggleDepth(w, false, false);
+}
+// ---- market depth (order book) under a watchlist row: Breeze only, levels exactly as the exchange sends them (NSE/BSE: 5)
+const DEPTH_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="1" y="3" width="6" height="2" rx=".5"/><rect x="3" y="7" width="4" height="2" rx=".5"/><rect x="2" y="11" width="5" height="2" rx=".5"/><rect x="9" y="3" width="4" height="2" rx=".5"/><rect x="9" y="7" width="6" height="2" rx=".5"/><rect x="9" y="11" width="3" height="2" rx=".5"/></svg>';
+const depthOpen = new Set(), depthData = new Map();
+function canDepth(w) {
+  if (!S.breezeOk || String(w).includes(":")) return false;
+  const s = String(w).toUpperCase();
+  if (FNO_RE.test(s)) return true;
+  if (NSE_IDX.has(s) || BSE_IDX.has(s)) return false;
+  return exchOf(s) === "NSE";
+}
+function toggleDepth(w, on = !depthOpen.has(w), render = true) {
+  if (on) depthOpen.add(w); else { depthOpen.delete(w); depthData.delete(w); }
+  send({ op: "depth", symbol: w, on });
+  if (render) renderWatchlist();
+}
+function depthPanel(w) {
+  const p = document.createElement("div");
+  p.className = "wl-depth"; p.dataset.sym = w;
+  p.onclick = (e) => e.stopPropagation();
+  return p;
+}
+function paintDepth(p, m) {
+  if (!p) return;
+  if (!m || m.waiting) { p.innerHTML = '<div class="wd-msg muted">Loading depth…</div>'; return; }
+  if (m.error && !m.bids) { p.innerHTML = `<div class="wd-msg muted">${esc(m.error)}</div>`; return; }
+  const bids = m.bids || [], asks = m.asks || [], n = Math.max(bids.length, asks.length);
+  if (!n) { p.innerHTML = '<div class="wd-msg muted">Order book empty</div>'; return; }
+  const maxQ = Math.max(1, ...bids.map((b) => b[1]), ...asks.map((a) => a[1]));
+  const qf = (v) => (v == null ? "" : Number(v).toLocaleString("en-IN"));
+  const sumB = bids.reduce((a, b) => a + b[1], 0), sumS = asks.reduce((a, b) => a + b[1], 0);
+  let rows = "";
+  for (let i = 0; i < n; i++) {
+    const b = bids[i], a = asks[i];
+    rows += `<div class="wd-r">` +
+      (b ? `<span class="wd-b" style="--w:${(b[1] / maxQ * 100).toFixed(1)}%"><i>${b[2] ? qf(b[2]) : ""}</i><i>${qf(b[1])}</i><i class="up">${fmtQ(b[0])}</i></span>` : '<span class="wd-b"></span>') +
+      (a ? `<span class="wd-a" style="--w:${(a[1] / maxQ * 100).toFixed(1)}%"><i class="dn">${fmtQ(a[0])}</i><i>${qf(a[1])}</i><i>${a[2] ? qf(a[2]) : ""}</i></span>` : '<span class="wd-a"></span>') +
+      `</div>`;
+  }
+  const tb = m.totalBuy ?? null, ts = m.totalSell ?? null;
+  const tot = tb != null && ts != null && tb + ts > 0
+    ? `<div class="wd-tot"><span class="up" title="Total pending buy quantity (exchange-reported)">Total buy ${qf(tb)}</span><span class="wd-bar"><i style="width:${(tb / (tb + ts) * 100).toFixed(1)}%"></i></span><span class="dn" title="Total pending sell quantity (exchange-reported)">${qf(ts)} Total sell</span></div>`
+    : `<div class="wd-tot"><span class="up">Σ ${qf(sumB)}</span><span></span><span class="dn">${qf(sumS)} Σ</span></div>`;
+  const age = m.t ? Math.round(Date.now() / 1000 - m.t) : null;
+  p.innerHTML = `<div class="wd-h"><span><i>Orders</i><i>Qty</i><i>Bid</i></span><span><i>Ask</i><i>Qty</i><i>Orders</i></span></div>${rows}${tot}` +
+    `<div class="wd-f muted"><span>${n} level${n > 1 ? "s" : ""} · Breeze</span>${age != null && age > 10 ? `<span title="No depth update for ${age}s">stale ${age}s</span>` : ""}</div>`;
+}
+function onDepth(m) {
+  if (!depthOpen.has(m.symbol)) return;
+  const prev = depthData.get(m.symbol);
+  const v = m.error && prev && prev.bids ? { ...prev, error: m.error } : m;
+  depthData.set(m.symbol, v);
+  paintDepth(document.querySelector(`.wl-depth[data-sym="${CSS.escape(m.symbol)}"]`), v);
 }
 function paintQuote(row, q, flash = true) {
   if (!row || !q) return;

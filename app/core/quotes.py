@@ -183,3 +183,141 @@ class QuoteWatcher:
         for t in self.tasks.values():
             t.cancel()
         self.tasks.clear()
+
+
+# ---------------------------------------------------------------- market depth (Breeze only)
+def depth_token(l1: str) -> str | None:
+    """Breeze level-1 token '4.1!2885' -> market-depth token '4.2!2885' (same exchange, data type 2)."""
+    if not l1 or ".1!" not in l1:
+        return None
+    return l1.replace(".1!", ".2!", 1)
+
+
+def parse_depth(t: dict, ref: float | None = None) -> dict | None:
+    """Normalise a Breeze 'Market Depth' tick into bid/ask ladders. Only the levels the exchange actually sent are
+    returned (NSE/BSE broadcast 5); empty levels (rate 0) are dropped, nothing is padded or invented."""
+    rows = t.get("depth")
+    if not isinstance(rows, list):
+        return None
+
+    def num(d, k):
+        try:
+            return float(d.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    bids, asks = [], []
+    for i, d in enumerate(rows, 1):
+        if not isinstance(d, dict):
+            continue
+        bp, bq, bn = num(d, f"BestBuyRate-{i}"), num(d, f"BestBuyQty-{i}"), num(d, f"BuyNoOfOrders-{i}")
+        sp, sq, sn = num(d, f"BestSellRate-{i}"), num(d, f"BestSellQty-{i}"), num(d, f"SellNoOfOrders-{i}")
+        if bp > 0 and bq > 0:
+            bids.append([bp, bq, bn or None])
+        if sp > 0 and sq > 0:
+            asks.append([sp, sq, sn or None])
+    # some segments send rates in paise: rescale only when clearly ~100x the last traded price
+    if ref and ref > 0:
+        best = (bids or asks or [[0]])[0][0]
+        if best > ref * 50:
+            for lv in bids + asks:
+                lv[0] /= 100.0
+    return {"bids": bids, "asks": asks, "levels": len(rows), "time": t.get("time")}
+
+
+class DepthWatcher:
+    """Per browser connection: live Breeze market depth for the watchlist rows the user expanded."""
+    MAX = 4
+
+    def __init__(self, send):
+        self.send = send
+        self.tasks: Dict[str, asyncio.Task] = {}
+
+    async def set(self, symbol: str, on: bool):
+        if not on:
+            t = self.tasks.pop(symbol, None)
+            if t:
+                t.cancel()
+            return
+        if symbol in self.tasks:
+            return
+        while len(self.tasks) >= self.MAX:                      # oldest expanded row closes
+            self.tasks.pop(next(iter(self.tasks))).cancel()
+        self.tasks[symbol] = asyncio.create_task(self._run(symbol))
+
+    async def _err(self, symbol, msg):
+        try:
+            await self.send({"type": "depth", "symbol": symbol, "error": msg})
+        except Exception:
+            pass
+
+    async def _run(self, symbol: str):
+        from .breeze import BreezeHub, INDEX_TOKENS, BSE_INDEX_TOKENS, tick_fields
+        from .symbols import to_source
+        try:
+            sym = to_source(symbol, "breeze")
+        except ValueError as e:
+            return await self._err(symbol, str(e))
+        if sym in INDEX_TOKENS or sym in BSE_INDEX_TOKENS:
+            return await self._err(symbol, "Indices have no order book")
+        hub = BreezeHub.get()
+        try:
+            info = await hub.resolve(sym)
+        except Exception as e:
+            return await self._err(symbol, f"Breeze: {e}"[:120])
+        l1, l2 = info.get("token"), depth_token(info.get("token") or "")
+        if not l2:
+            return await self._err(symbol, "No Breeze market-depth feed for this symbol")
+        st = {"ref": None, "tb": None, "ts": None, "depth": None, "dirty": False, "t": None}
+        try:
+            q = await hub.quote(info["isec"], info.get("fno"))
+            st["ref"] = (q or {}).get("last") or None
+        except Exception:
+            pass
+
+        def on_l1(t):
+            f = tick_fields(t)
+            if f["last"] == f["last"] and f["last"] > 0:
+                st["ref"] = f["last"]
+            for k, src in (("tb", ("totalBuyQt", "TotalBuyQnt")), ("ts", ("totalSellQ", "TotalSellQnt"))):
+                for s in src:
+                    try:
+                        v = float(t.get(s))
+                        st[k] = v
+                        break
+                    except (TypeError, ValueError):
+                        continue
+
+        def on_l2(t):
+            d = parse_depth(t, st["ref"])
+            if d is not None:
+                st["depth"], st["dirty"], st["t"] = d, True, time.time()
+
+        try:
+            await hub.subscribe(l2, on_l2)
+            if l1:
+                await hub.subscribe(l1, on_l1)
+        except Exception as e:
+            await hub.unsubscribe(l2, on_l2)
+            return await self._err(symbol, f"Breeze feed: {e}"[:120])
+        started = time.time()
+        try:
+            await self.send({"type": "depth", "symbol": symbol, "waiting": True})
+            while True:
+                await asyncio.sleep(0.4)
+                if st["dirty"]:
+                    st["dirty"] = False
+                    await self.send({"type": "depth", "symbol": symbol, **st["depth"], "ltp": st["ref"],
+                                     "totalBuy": st["tb"], "totalSell": st["ts"], "t": st["t"]})
+                elif st["depth"] is None and time.time() - started > 15:
+                    started = time.time() + 1e9
+                    await self._err(symbol, "No depth received yet (market closed or feed not sending depth)")
+        finally:
+            await hub.unsubscribe(l2, on_l2)
+            if l1:
+                await hub.unsubscribe(l1, on_l1)
+
+    async def close(self):
+        for t in self.tasks.values():
+            t.cancel()
+        self.tasks.clear()

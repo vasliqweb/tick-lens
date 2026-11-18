@@ -844,3 +844,29 @@ body.m .lg-ind .t, body.m .lg-ind button { pointer-events: auto; }
 body.m #navBar, body.m .pane-btns { display: none !important; }   /* phones pinch / drag instead; these sat in the middle of the chart and caught taps */
 body.m #drawFloat { top: auto; bottom: 4px; left: 64px; right: 8px; transform: none; overflow-x: auto; scrollbar-width: none; justify-content: flex-start; }   /* bottom dock: keeps the price pane free */
 body.m .ind-table:not(.collapsed) { max-width: calc(100% - 16px); font-size: 11px; }
+
+/* ---- watchlist market depth (Breeze order book) */
+.wl-item .dp { opacity: 0; margin-left: auto; padding: 1px 3px; line-height: 0; color: var(--muted); border-radius: 3px; flex: none; }
+.wl-item:hover .dp, .wl-item .dp.on { opacity: 1; }
+.wl-item .dp:hover, .wl-item .dp.on { color: var(--accent, #2962ff); background: var(--panel2); }
+@media (hover: none) { .wl-item .dp { opacity: .75; } }
+.wl-depth { padding: 4px 8px 6px; border-bottom: 1px solid var(--border); background: var(--panel2); font-size: 11px; font-variant-numeric: tabular-nums; cursor: default; }
+.wl-depth .wd-msg { padding: 6px 0; text-align: center; }
+.wl-depth .wd-h, .wl-depth .wd-r { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.wl-depth .wd-h { color: var(--muted); font-size: 10px; padding-bottom: 2px; }
+.wl-depth .wd-h > span, .wl-depth .wd-b, .wl-depth .wd-a { display: grid; grid-template-columns: .8fr 1fr 1.1fr; gap: 4px; }
+.wl-depth .wd-h > span:last-child, .wl-depth .wd-a { grid-template-columns: 1.1fr 1fr .8fr; }
+.wl-depth i { font-style: normal; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl-depth .wd-h > span:last-child i:first-child, .wl-depth .wd-a i:first-child { text-align: left; }
+.wl-depth .wd-b, .wl-depth .wd-a { position: relative; padding: 2px 2px; min-height: 16px; }
+.wl-depth .wd-b::before, .wl-depth .wd-a::before { content: ""; position: absolute; top: 1px; bottom: 1px; width: var(--w, 0); opacity: .14; pointer-events: none; }
+.wl-depth .wd-b::before { right: 0; background: var(--up); }
+.wl-depth .wd-a::before { left: 0; background: var(--down); }
+.wl-depth .up { color: var(--up); } .wl-depth .dn { color: var(--down); }
+.wl-depth .wd-tot { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; align-items: center; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.wl-depth .wd-bar { height: 4px; border-radius: 2px; background: var(--down); overflow: hidden; opacity: .8; }
+.wl-depth .wd-bar i { display: block; height: 100%; background: var(--up); }
+.wl-depth .wd-f { display: flex; justify-content: space-between; margin-top: 3px; font-size: 10px; }
+body.m .wl-depth { font-size: 13px; padding: 6px 12px 8px; }
+body.m .wl-item .dp { padding: 4px 6px; }
+.wl-item:has(.dp.on) .wl-tags { display: none !important; }
