@@ -315,7 +315,7 @@ async def open_trade(body: dict = Body(...)):
          "qty": lots * lot_size, "under": canonical(body["under"]) if body.get("under") else None,
          "spot": _num(body.get("spot"), "spot"), "kind": ("OPT" if sym.endswith(("CE", "PE")) else "FUT") if FNO_RE.match(sym) else "CASH",
          "entryType": entry_type, "limit": limit, "sl": sl, "target": target, "exitLimit": None,
-         "show": bool(body.get("show", True)), "src": src, "status": "pending", "createdAt": now, "algorithmVersion": ALGO,
+         "show": bool(body.get("show", True)), "autoSl": bool(body.get("autoSl")), "src": src, "status": "pending", "createdAt": now, "algorithmVersion": ALGO,
          "entry": None, "entryAt": None, "entryQuote": None, "exit": None, "exitAt": None, "exitReason": None, "exitQuote": None,
          "events": [{"t": now, "e": "created", "type": entry_type, "limit": limit}]}
     server = _server_order(t, body, entry_type)
@@ -442,8 +442,12 @@ def update_trade(tid: str, body: dict = Body(...)):
         t = _find(all_, tid)
         if "show" in body:
             t["show"] = bool(body["show"])
+        if "autoSl" in body:
+            t["autoSl"] = bool(body["autoSl"])
         if t["status"] in ("pending", "open"):
             changed = {}
+            if t["status"] == "pending":
+                _modify_pending(t, body, changed, all_)
             for k in ("sl", "target", "exitLimit"):
                 if k in body:
                     t[k] = changed[k] = _num(body[k], k)
@@ -469,6 +473,78 @@ def update_trade(tid: str, body: dict = Body(...)):
                 t["events"].append({"t": time.time(), "e": "modified", **changed})
         save(all_)
     return t
+
+
+def _modify_pending(t: dict, body: dict, changed: dict, all_: list) -> None:
+    """Edit a pending order's quantity (lots) and entry price: limit / stop price, or a tolerance range's centre."""
+    if "lots" in body:
+        lots = int(_num(body["lots"], "lots") or 0)
+        if lots < 1:
+            raise HTTPException(400, "lots must be at least 1")
+        if lots != t["lots"]:
+            t["lots"], t["qty"] = changed["lots"], changed["qty"] = lots, lots * t["lotSize"]
+    if "limit" in body and t.get("engine") != "server":
+        px = _num(body["limit"], "limit price")
+        if px is None:
+            raise HTTPException(400, "limit price required")
+        if px != t["limit"]:
+            t["limit"] = changed["limit"] = px
+    if "center" in body and t.get("engine") == "server" and (t.get("band") or {}).get("center") is not None:
+        c = _num(body["center"], "limit price")
+        if c is None:
+            raise HTTPException(400, "limit price required")
+        b = t["band"]
+        if c != b["center"]:
+            b.update(center=c, lo=round(c * (1 - b["pct"] / 100), 2), hi=round(c * (1 + b["pct"] / 100), 2))
+            t["limit"] = b["hi"] if t["side"] == "buy" else b["lo"]
+            t["estPrice"] = b["hi"]
+            changed["center"] = c
+    if changed:
+        acc = account_summary([x for x in all_ if x["id"] != t["id"]])
+        need = (t["limit"] or t.get("estPrice") or 0) * t["qty"]
+        if need > acc["available"]:
+            raise HTTPException(409, f"insufficient capital: needs ₹{need:,.2f}, available ₹{acc['available']:,.2f}")
+
+
+@router.get("/lastbar")
+async def last_bar(symbol: str, tf: int = 300):
+    """Last closed candle (t, o, h, l, c) of a Breeze symbol at tf seconds, built from today's 1-minute bars.
+    Used by Auto Stop Loss when the symbol is not on a chart. Only candles whose end has passed count."""
+    sym = canonical(symbol)
+    if not 60 <= tf <= 3600:
+        raise HTTPException(400, "tf must be 1 to 60 minutes")
+    from .paper_engine import BreezeFeed
+    feed = BreezeFeed()
+    if not feed.ready():
+        raise HTTPException(409, "Breeze not connected")
+    try:
+        mins = await feed.minutes(sym)
+    except Exception as e:
+        raise HTTPException(409, f"no candles for {sym}: {e}")
+    bar = closed_bar(mins, tf, time.time())
+    if not bar:
+        raise HTTPException(409, f"no closed {tf // 60}m candle yet for {sym}")
+    return bar
+
+
+def closed_bar(mins: list, tf: int, now: float, s0: Optional[int] = None, s1: Optional[int] = None) -> Optional[dict]:
+    """Aggregate 1-minute (t, o, h, l, c) into session-anchored tf candles; return the newest one whose end has passed."""
+    if s0 is None:
+        from .breeze import _s0 as s0, _s1 as s1
+    from .paper_engine import bucket
+    out = {}
+    for t, o, h, l, c in mins:
+        bk = bucket(t, tf, s0, s1)
+        if not bk:
+            continue
+        b = out.get(bk)
+        out[bk] = [o, h, l, c] if b is None else [b[0], max(b[1], h), min(b[2], l), c]
+    done = [bk for bk in out if bk[1] <= now]
+    if not done:
+        return None
+    bk = max(done)
+    o, h, l, c = out[bk]
+    return {"t": bk[0], "o": o, "h": h, "l": l, "c": c, "tf": tf}
 
 
 @router.post("/trades/{tid}/fill")

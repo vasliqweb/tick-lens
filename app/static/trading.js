@@ -15,7 +15,7 @@ const money = (v) => (v == null || !Number.isFinite(v) ? "–" : `${v >= 0 ? "+"
 const cls = (v) => (v > 0 ? "up" : v < 0 ? "dn" : "");
 const FNO_RE = /^(\S+) (\d{2}[A-Z]{3}\d{2}) (?:FUT|(\S+) (CE|PE))$/;
 const INDEX = new Set(["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYIT", "SENSEX", "BANKEX"]);
-const PREF = Object.assign({ right: "CE", money: "ATM", n: 1, lots: 1, side: "buy", slMode: "pts", show: true, watch: true, tab: "opt" },
+const PREF = Object.assign({ right: "CE", money: "ATM", n: 1, lots: 1, side: "buy", slMode: "pts", show: true, watch: true, tab: "opt", autoSl: false },
   store("ltv.paper.pref", {}));
 const savePref = () => keep("ltv.paper.pref", PREF);
 
@@ -39,7 +39,7 @@ const pnlOf = (t, px = ltpOf(t.symbol)) => (t.status === "closed" ? t.pnl : t.st
 const isToday = (ts) => ts && new Date(ts * 1000).toDateString() === new Date().toDateString();
 async function reload() {
   try { trades = await api("/trades"); acct = await api("/account"); } catch (e) { app.toast(`Paper trades: ${e.message}`); }
-  changed(true);
+  changed(true); autoSlAll();
 }
 let paintT = 0;
 function changed(now) {
@@ -47,7 +47,43 @@ function changed(now) {
   const run = () => { app.each("all", (c) => c.paintTradeLines?.()); if (side.isOpen("trades")) render(); side.badge("trades", trades.filter((t) => t.status === "open" || t.status === "pending").length); };
   if (now) run(); else paintT = setTimeout(run, 400);
 }
-function replace(t) { const i = trades.findIndex((x) => x.id === t.id); if (i >= 0) trades[i] = t; else trades.unshift(t); app.sendWatch(); changed(true); loadAcct(); }
+function replace(t) { const i = trades.findIndex((x) => x.id === t.id); if (i >= 0) trades[i] = t; else trades.unshift(t); app.sendWatch(); changed(true); loadAcct(); autoSlAll(); }
+
+// ------------------------------------------------------------------ Auto Stop Loss: once filled, SL = last closed candle low (buy) / high (sell)
+// The candle comes from a chart showing the symbol (its timeframe), else from Breeze 1-minute bars at the active chart's timeframe.
+const autoBusy = new Set();
+function chartBar(sym) {
+  let out = null; const now = Date.now() / 1000;
+  app.each("all", (c) => {
+    if (out || c.S?.symbol !== sym || !c.bars?.length) return;
+    const b = c.bars, last = b.at(-1), tf = c.S.tf;
+    const bar = last[0] + tf <= now ? last : b.at(-2);          // the newest candle may still be forming
+    if (bar) out = { t: bar[0], h: bar[2], l: bar[3], tf };
+  });
+  return out;
+}
+async function lastBar(sym) {
+  const cb = chartBar(sym); if (cb) return cb;
+  const tf = Math.min(Math.max(+app.A().S.tf || 300, 60), 3600), tfv = TFS_TRIG.reduce((a, [v]) => (v <= tf ? v : a), 60);
+  return api(`/lastbar?symbol=${encodeURIComponent(sym)}&tf=${tfv}`);
+}
+async function autoSl(t) {
+  if (autoBusy.has(t.id)) return;
+  autoBusy.add(t.id);
+  try {
+    const b = await lastBar(t.symbol), long = t.side === "buy", sl = long ? b.l : b.h;
+    const tfl = TFN(b.tf), what = `last ${tfl} candle ${long ? "low" : "high"} ${fmt(sl)}`;
+    if (!(sl > 0) || (long ? sl >= t.entry : sl <= t.entry)) {
+      await api(`/trades/${t.id}`, { method: "PATCH", body: { autoSl: false } }).then(replace).catch(() => {});
+      const m = `Auto SL not set for ${label(t)}: ${what} is not ${long ? "below" : "above"} entry ${fmt(t.entry)}`;
+      stick(m, t.id); side.notify(m, "alert"); return;
+    }
+    replace(await api(`/trades/${t.id}`, { method: "PATCH", body: { sl, autoSl: false } }));
+    app.toast(`Auto SL ${fmt(sl)} (${what}) on ${label(t)}`);
+  } catch (e) { app.toast(`Auto SL for ${t.symbol}: ${e.message} (set SL manually)`); await api(`/trades/${t.id}`, { method: "PATCH", body: { autoSl: false } }).then(replace).catch(() => {}); }
+  finally { autoBusy.delete(t.id); }
+}
+function autoSlAll() { for (const t of trades) if (t.autoSl && t.status === "open" && t.sl == null && !autoBusy.has(t.id)) autoSl(t); }
 
 // ------------------------------------------------------------------ triggers (run on every quote batch)
 function onQuotes(items) {
@@ -110,7 +146,7 @@ async function syncEngine() {
     if (r.seq < sSeq) { sSeq = r.seq; keep("ltv.paper.seq", sSeq); }      // server restarted
     for (const m of fresh) { stick(m.text, m.id); side.notify(m.text, "alert"); side.beep(); }
     if (engNote !== r.note) { engNote = r.note; if (side.isOpen("trades")) render(); }
-    if (r.rev !== sRev) { const first = sRev === -1; sRev = r.rev; if (!first || fresh.length) { trades = await api("/trades"); loadAcct(); changed(true); app.sendWatch(); } }
+    if (r.rev !== sRev) { const first = sRev === -1; sRev = r.rev; if (!first || fresh.length) { trades = await api("/trades"); loadAcct(); changed(true); app.sendWatch(); autoSlAll(); } }
   } catch { /* server unreachable: retry */ }
 }
 setInterval(() => { if (!document.hidden || trades.some((t) => t.engine === "server" && (t.status === "pending" || t.status === "open"))) syncEngine(); }, 2000);
@@ -151,7 +187,8 @@ function openTicket(o = {}) {
     <div class="srow pt-sltm"><span>SL / Target in</span><span class="ctl"><span class="seg sm grow" data-k="slMode" title="SL / target as points from entry or as prices"><button type="button" data-v="pts">Points</button><button type="button" data-v="px">Price</button></span></span></div>
     <div class="srow pt-psl"><span>Premium SL</span><span class="ctl"><input name="sl" class="grow" type="number" step="0.05" min="0" placeholder="optional"></span></div>
     <div class="srow pt-ptg"><span>Premium target</span><span class="ctl"><input name="target" class="grow" type="number" step="0.05" min="0" placeholder="optional"></span></div>
-    <div class="srow"><span></span><span class="ctl pt-checks"><label class="chk"><input type="checkbox" name="show"> Show on chart</label><label class="chk pt-wl"><input type="checkbox" name="watch"> Add to watchlist</label></span></div>
+    <div class="srow"><span></span><span class="ctl pt-checks"><label class="chk"><input type="checkbox" name="show"> Show on chart</label><label class="chk pt-wl"><input type="checkbox" name="watch"> Add to watchlist</label>
+      <label class="chk pt-asl" title="Once the order fills, set the stop loss at the last closed candle's low (buy) or high (sell)"><input type="checkbox" name="autoSl"> Auto Stop Loss</label></span></div>
     <div class="pt-sum muted"></div>
     <div class="tvl-err pt-err"></div>
     <p class="muted pt-note">Paper trade only, nothing goes to a broker. Market orders fill at the ask (buy) or bid (sell) from Breeze, or at the LTP when there is no bid/ask.
@@ -167,7 +204,7 @@ function openTicket(o = {}) {
   f.tol.value = PREF.tol ?? 1; f.anchor.value = PREF.anchor || "now"; f.tgK.value = PREF.tgK ?? 2;
   f.tf.value = TFS_TRIG.some(([v]) => v === app.A().S.tf) ? app.A().S.tf : (PREF.tf || 300);
   { const sp = ltpOf(under); if (sp) f.level.value = (Math.round(sp / 5) * 5).toFixed(0); }
-  f.n.value = PREF.n; f.lots.value = PREF.lots; f.show.checked = PREF.show; f.watch.checked = PREF.watch; f.step.value = 100; f.lotSize.value = 1;
+  f.n.value = PREF.n; f.lots.value = PREF.lots; f.show.checked = PREF.show; f.watch.checked = PREF.watch; f.autoSl.checked = !!PREF.autoSl; f.step.value = 100; f.lotSize.value = 1;
   const segs = () => d.querySelectorAll(".seg[data-k]").forEach((s) => s.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === st[s.dataset.k])));
   const sym = () => (st.tab === "opt" ? st.opt?.symbol : chartSym);
   const price = () => (st.tab === "opt" ? (st.quote?.[st.side === "buy" ? "ask" : "bid"] || st.quote?.last) : ltpOf(chartSym));
@@ -196,6 +233,9 @@ function openTicket(o = {}) {
     const psl = !idx || f.slRule.value === "premium", ptg = !idx || f.tgRule.value === "premium";
     d.querySelector(".pt-psl").classList.toggle("hidden", !psl); d.querySelector(".pt-ptg").classList.toggle("hidden", !ptg);
     d.querySelector(".pt-sltm").classList.toggle("hidden", !(psl || ptg));
+    d.querySelector(".pt-asl").classList.toggle("hidden", !psl);
+    const asl = psl && f.autoSl.checked;
+    f.sl.disabled = asl; f.sl.placeholder = asl ? `auto: last candle ${st.side === "buy" ? "low" : "high"} at fill` : "optional";
     d.querySelector(".pt-idxlbl").textContent = `When ${under}`;
     const rng = d.querySelector(".pt-range"), lp = price();
     if (bandOn && !trigAnchor && +f.limit.value > 0) {
@@ -220,7 +260,7 @@ function openTicket(o = {}) {
     go.disabled = !sym() || (st.tab === "opt" && !st.optOk) || short;
   }
   function levels(e) {
-    const sl = parseFloat(f.sl.value), tg = parseFloat(f.target.value), dir = st.side === "buy" ? 1 : -1;
+    const sl = f.sl.disabled ? NaN : parseFloat(f.sl.value), tg = parseFloat(f.target.value), dir = st.side === "buy" ? 1 : -1;
     if (st.slMode === "px") return { sl: Number.isFinite(sl) ? sl : null, target: Number.isFinite(tg) ? tg : null };
     if (!e) return { sl: null, target: null };
     const r = (v) => Math.round(v * 20) / 20;
@@ -291,7 +331,7 @@ function openTicket(o = {}) {
     if (idx && !(+f.level.value > 0)) { err(`Enter the ${under} trigger level`); return; }
     const body = { symbol: s, side: st.side, lots: +f.lots.value || 1, lotSize: +f.lotSize.value || 1, entryType: st.etype, limit: st.etype === "limit" ? entry : null,
       price: px, sl: lv.sl, target: lv.target, show: f.show.checked, under: st.tab === "opt" ? under : (FNO_RE.exec(s)?.[1] || null),
-      spot: st.tab === "opt" ? st.opt?.spot : null, src: app.srcFor(s) };
+      spot: st.tab === "opt" ? st.opt?.spot : null, src: app.srcFor(s), autoSl: f.sl.disabled };        // disabled = Auto Stop Loss on and the premium SL applies
     if (band) Object.assign(body, { entryType: "band", limit: null, band: { pct: tol, anchor, center: anchor === "now" ? entry : null } });
     if (idx) {
       body.cond = { under, tf: +f.tf.value, dir: st.dir, level: +f.level.value };
@@ -304,7 +344,7 @@ function openTicket(o = {}) {
     const go = d.querySelector(".pt-go"); go.disabled = true; go.textContent = "Placing…";
     try {
       const t = await api("/trades", { method: "POST", body });
-      Object.assign(PREF, { right: st.right, money: st.money, n: +f.n.value, lots: body.lots, side: st.side, slMode: st.slMode, show: f.show.checked, watch: f.watch.checked, tab: st.tab,
+      Object.assign(PREF, { right: st.right, money: st.money, n: +f.n.value, lots: body.lots, side: st.side, slMode: st.slMode, show: f.show.checked, watch: f.watch.checked, autoSl: f.autoSl.checked, tab: st.tab,
         when: st.when, tol: tol, anchor: f.anchor.value, tf: +f.tf.value, slRule: f.slRule.value, tgRule2: f.tgRule.value, tgK: +f.tgK.value || 2 });
       savePref();
       if (st.tab === "opt" && f.watch.checked) app.addToWatchlist(s);
@@ -355,11 +395,14 @@ async function migrateOldOrders() {      // orders made with the old Alerts-pane
 
 // ------------------------------------------------------------------ modify / exit-limit dialog
 function modify(t, focus = "sl") {
-  const d = document.createElement("dialog");
+  const d = document.createElement("dialog"), pend = t.status === "pending";
   const ltp = ltpOf(t.symbol);
   d.innerHTML = `<form method="dialog" class="dlg pt"><div class="dlg-head"><b>${esc(t.symbol)}</b><button value="cancel">✕</button></div><div class="pt-body">
     <p class="muted">${esc(label(t))} @ ${t.entry != null ? fmt(t.entry) : esc(pendingText(t))} · LTP ${fmt(ltp)}</p>
-    <div class="srow"><span>Stop loss</span><span class="ctl"><input name="sl" class="grow" type="number" step="0.05" value="${t.sl ?? ""}" placeholder="none"></span></div>
+    ${pend ? `<div class="srow"><span>Quantity</span><span class="ctl"><input name="lots" class="grow" type="number" min="1" step="1" value="${t.lots}"><span class="unit">${t.lotSize > 1 ? `lots × ${t.lotSize} = <b class="pt-mq">${t.qty}</b>` : "qty"}</span></span></div>` : ""}
+    ${pend && t.engine !== "server" && t.limit != null ? `<div class="srow"><span>${t.entryType === "stop" ? "Stop" : "Limit"} price</span><span class="ctl"><input name="limit" class="grow" type="number" step="0.05" value="${t.limit}"></span></div>` : ""}
+    ${pend && t.engine === "server" && t.band?.center != null ? `<div class="srow"><span>Limit price</span><span class="ctl"><input name="center" class="grow" type="number" step="0.05" value="${t.band.center}"><span class="unit">±${fmt(t.band.pct, 1)}%</span></span></div>` : ""}
+    <div class="srow"><span>Stop loss</span><span class="ctl"><input name="sl" class="grow" type="number" step="0.05" value="${t.sl ?? ""}" placeholder="${t.autoSl ? "auto: last candle at fill" : "none"}"></span></div>
     <div class="srow"><span>Target</span><span class="ctl"><input name="target" class="grow" type="number" step="0.05" value="${t.target ?? ""}" placeholder="none"></span></div>
     ${t.engine === "server" && t.cond ? `<div class="srow"><span>Index SL</span><span class="ctl"><input name="idxSl" class="grow" type="number" step="0.05" value="${t.idxSl ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
       <div class="srow"><span>Index target</span><span class="ctl"><input name="idxTarget" class="grow" type="number" step="0.05" value="${t.idxTarget ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
@@ -369,11 +412,16 @@ function modify(t, focus = "sl") {
     <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Cancel</button><button value="ok" class="primary">Save</button></div></form>`;
   document.body.appendChild(d);
   const f = d.querySelector("form");
+  if (f.lots && t.lotSize > 1) f.lots.addEventListener("input", () => { d.querySelector(".pt-mq").textContent = (Math.floor(+f.lots.value) || 0) * t.lotSize || "–"; });
   f.onsubmit = async (e) => {
     if (e.submitter?.value !== "ok") return;
     e.preventDefault();
     const body = { sl: f.sl.value || null, target: f.target.value || null };
     if (f.exitLimit) body.exitLimit = f.exitLimit.value || null;
+    if (f.lots && +f.lots.value !== t.lots) body.lots = f.lots.value;
+    if (f.limit && +f.limit.value !== t.limit) body.limit = f.limit.value;
+    if (f.center && +f.center.value !== t.band.center) body.center = f.center.value;
+    if (body.sl != null && t.autoSl) body.autoSl = false;        // a manual SL replaces Auto Stop Loss
     for (const k of ["idxSl", "idxTarget", "level"]) if (f[k] && !f[k].disabled && String(f[k].value) !== String(k === "level" ? t.cond.level : t[k] ?? "")) body[k] = f[k].value || null;
     try { replace(await api(`/trades/${t.id}`, { method: "PATCH", body })); d.close(); } catch (ex) { d.querySelector(".pt-err").textContent = ex.message; }
   };
@@ -501,9 +549,9 @@ function row(t) {
     t.status === "closed" ? `${fmt(t.entry)} → ${fmt(t.exit)} · ${{ sl: "SL hit", target: "Target hit", limit: "Exit limit", market: "Exited", partial: "Partial exit" }[t.exitReason] || t.exitReason}` :
     `${fmt(t.entry)} → <b>${fmt(px)}</b>${t.origQty ? ` · ${t.qty} of ${t.origQty} open · booked <span class="${cls(t.booked)}">${money(t.booked)}</span>` : ""}`;
   const ix = t.engine === "server" && (t.status === "open" || t.status === "pending") ? `<span class="pt-chips">${t.cond?.phase === "armed" ? `<i data-a="level" title="Trigger level">⚡ ${esc(t.cond.under)} ${t.cond.dir} ${fmt(t.cond.level)}</i>` : ""}${t.idxSl != null ? `<i class="dn" data-a="idxSl" title="Index SL (candle close)">iSL ${fmt(t.idxSl)}</i>` : ""}${t.idxTarget != null ? `<i class="up" data-a="idxTarget" title="Index target">iTGT ${fmt(t.idxTarget)}</i>` : ""}</span>` : "";
-  const chips = t.status === "open" || t.status === "pending" ? ix + `<span class="pt-chips">${t.sl != null ? `<i class="dn" data-a="sl">SL ${fmt(t.sl)}</i>` : '<i data-a="sl">+ SL</i>'}${t.target != null ? `<i class="up" data-a="target">TGT ${fmt(t.target)}</i>` : '<i data-a="target">+ TGT</i>'}${t.exitLimit != null ? `<i data-a="exitLimit">Exit @ ${fmt(t.exitLimit)}</i>` : ""}</span>` : "";
-  const acts = t.status === "open" ? `<button data-a="exitLimit" title="Exit at a limit price">Exit limit</button><button data-a="exit" class="pt-x" title="${(isCash(t) ? t.qty : t.lots) > 1 ? `Exit all or part (${isCash(t) ? "qty" : "lots"}) at market` : "Exit now at market"}">Exit</button>`
-    : t.status === "pending" ? '<button data-a="exit" class="pt-x" title="Cancel the limit entry">Cancel</button>' : '<button data-a="del" title="Delete">✕</button>';
+  const chips = t.status === "open" || t.status === "pending" ? ix + `<span class="pt-chips">${t.sl != null ? `<i class="dn" data-a="sl">SL ${fmt(t.sl)}</i>` : t.autoSl ? '<i class="dn" data-a="sl" title="Auto Stop Loss: last closed candle low (buy) / high (sell), set when the order fills">SL auto</i>' : '<i data-a="sl">+ SL</i>'}${t.target != null ? `<i class="up" data-a="target">TGT ${fmt(t.target)}</i>` : '<i data-a="target">+ TGT</i>'}${t.exitLimit != null ? `<i data-a="exitLimit">Exit @ ${fmt(t.exitLimit)}</i>` : ""}</span>` : "";
+  const acts = t.status === "open" ? `<button data-a="edit" title="Modify SL / target">Modify</button><button data-a="exitLimit" title="Exit at a limit price">Exit limit</button><button data-a="exit" class="pt-x" title="${(isCash(t) ? t.qty : t.lots) > 1 ? `Exit all or part (${isCash(t) ? "qty" : "lots"}) at market` : "Exit now at market"}">Exit</button>`
+    : t.status === "pending" ? '<button data-a="edit" title="Modify price, quantity, SL / target">Modify</button><button data-a="exit" class="pt-x" title="Cancel the order">Cancel</button>' : '<button data-a="del" title="Delete">✕</button>';
   return `<div class="pt-row ${t.status}" data-id="${t.id}">
     <div class="pt-r1"><b class="${t.side === "buy" ? "up" : "dn"}">${t.side === "buy" ? "B" : "S"} ${t.qty}</b> <b class="pt-sym" data-a="pick" title="Open chart: ${esc(t.symbol)}">${esc(t.symbol)}</b>
       <button data-a="eye" class="pt-eye ${t.show ? "on" : ""}" title="${t.show ? "Hide from chart" : "Show on chart"}">${t.show ? "👁" : "◌"}</button>
@@ -518,6 +566,7 @@ function onPanelClick(e) {
   if (a === "pick") app.pick(t.symbol);
   else if (a === "eye") act(t, () => api(`/trades/${t.id}`, { method: "PATCH", body: { show: !t.show } }));
   else if (["sl", "target", "exitLimit", "idxSl", "idxTarget", "level"].includes(a)) modify(t, a);
+  else if (a === "edit") modify(t, t.status === "pending" ? (t.limit != null && t.engine !== "server" ? "limit" : t.band?.center != null ? "center" : "lots") : "sl");
   else if (a === "exit") {
     if (t.status === "open" && (isCash(t) ? t.qty : t.lots) > 1) exitDialog(t);      // more than 1 lot / qty: choose how much
     else if (!document.body.classList.contains("m")) exitMarket(t);       // phones: confirm first (easy to mis-tap)
