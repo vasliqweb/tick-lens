@@ -60,3 +60,48 @@ def test_refused_feed_is_reported_and_repaired(monkeypatch):
         assert st["feed"] == {"ok": 2, "failed": 0, "error": ""} and st["error"] == ""
 
     asyncio.run(go())
+
+
+class DeadSocket(FakeClient):
+    def ws_connect(self):
+        raise Exception("Failed to connect to live stream")
+
+
+def test_websocket_connect_error_is_reported_and_repaired(monkeypatch):
+    """ws_connect() raises instead of returning an error (2026-12-04: after an OTP login the feed never came up,
+    the status said 62 ok / 0 failed, and watchlist prices froze all day)."""
+    clients = [DeadSocket(True), FakeClient(True)]
+    made = []
+
+    def login():
+        c = clients[len(made)]
+        made.append(c)
+        return c
+
+    monkeypatch.setattr(breeze.BreezeHub, "_login", staticmethod(login))
+    monkeypatch.setattr(breeze, "FEED_HEAL_GAP", 0.0)
+    monkeypatch.setattr(breeze, "_token_stamp", lambda: "")
+    import core.breeze_login as bl
+    monkeypatch.setattr(bl, "missing_config", lambda env: [], raising=False)
+
+    async def go():
+        h = breeze.BreezeHub()
+        h._master_task = object()
+        h._heal_at = 1e18
+        try:
+            await h.subscribe("4.1!1594", lambda t: None)
+            raise AssertionError("subscribe should still raise so charts fall back to polling")
+        except Exception as e:
+            assert "live stream" in str(e)
+        st = h.status()
+        assert st["feed"]["failed"] == 1 and "live stream" in st["error"]
+        h._heal_at = 0.0
+        h._schedule_heal()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if not h._healing:
+                break
+        assert len(made) == 2 and clients[1].subs == ["4.1!1594"]
+        assert h.status()["feed"] == {"ok": 1, "failed": 0, "error": ""}
+
+    asyncio.run(go())

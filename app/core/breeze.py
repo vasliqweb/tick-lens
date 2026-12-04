@@ -743,19 +743,28 @@ class BreezeHub:
                 log.debug("unsubscribe %s: %s", token, e)
 
     def _ws_join(self, b, token: str):
+        exc = None
         with self._ws_lock:
-            if not self.ws_ok:
-                b.ws_connect()
-                b.on_ticks = self._on_tick
-                self.ws_ok = True
-            res = b.subscribe_feeds(stock_token=token)
-            log.info("subscribe %s -> %s", token, res)
-            err = _feed_failed(res)
+            try:
+                if not self.ws_ok:
+                    b.ws_connect()
+                    b.on_ticks = self._on_tick
+                    self.ws_ok = True
+                res = b.subscribe_feeds(stock_token=token)
+                log.info("subscribe %s -> %s", token, res)
+                err = _feed_failed(res)
+            except Exception as e:
+                # ws_connect() RAISES ("Failed to connect to live stream") instead of returning an error. Before,
+                # that left the token out of feed_bad: the status said the feed was fine and no repair ever ran,
+                # so watchlist prices froze for the whole session.
+                err, exc = f"{type(e).__name__}: {e}"[:300], e
         if err:
             self.feed_bad.add(token)
             self.feed_error = f"Live feed refused ({len(self.feed_bad)} symbols): {err}"
             if self.loop:
                 self.loop.call_soon_threadsafe(self._schedule_heal)
+            if exc is not None:
+                raise exc                    # callers (chart stream) still fall back to polling meanwhile
         else:
             self.feed_bad.discard(token)
             if not self.feed_bad:
