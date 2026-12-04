@@ -747,7 +747,7 @@ class BreezeHub:
         with self._ws_lock:
             try:
                 if not self.ws_ok:
-                    b.ws_connect()
+                    _ws_open(b)
                     b.on_ticks = self._on_tick
                     self.ws_ok = True
                 res = b.subscribe_feeds(stock_token=token)
@@ -848,6 +848,36 @@ class BreezeHub:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(" ".join(syms))
         return syms
+
+
+def _ws_open(b, tries: int = 2) -> None:
+    """b.ws_connect() with the real reason kept: breeze_connect swallows the socket.io error and raises only
+    "Failed to connect to live stream", and gives the handshake 3 s. Same connection, 10 s, one retry."""
+    if not hasattr(b, "user_id") or not hasattr(b, "session_key"):
+        b.ws_connect()                                     # not a real BreezeConnect (tests)
+        return
+    from breeze_connect import config as bcfg
+    from breeze_connect.breeze_connect import SocketEventBreeze
+    err = None
+    for i in range(tries):
+        h = b.sio_rate_refresh_handler
+        if h is None or not h.sio.connected:
+            h = b.sio_rate_refresh_handler = SocketEventBreeze("/", b)
+        try:
+            if not h.sio.connected:
+                h.sio.connect(bcfg.LIVE_STREAM_URL, headers={"User-Agent": "python-socketio[client]/socket"},
+                              auth={"user": b.user_id, "token": b.session_key}, transports="websocket", wait_timeout=10)
+            return
+        except Exception as e:
+            err = e
+            log.warning("live stream connect try %d failed: %s: %r", i + 1, type(e).__name__, e)
+            try:
+                h.sio.disconnect()
+            except Exception:
+                pass
+            b.sio_rate_refresh_handler = None
+            time.sleep(1)
+    raise Exception(f"Failed to connect to live stream ({type(err).__name__}: {err})")
 
 
 def _market_moved_since(ts: float) -> bool:
