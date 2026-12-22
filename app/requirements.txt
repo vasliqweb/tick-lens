@@ -9,5 +9,6 @@ ccxt
 requests
 breeze-connect
 websockets>=12
+openpyxl>=3.1             # Excel export of paper trades
 browser-cookie3>=0.19
 playwright>=1.40          # Breeze Connect login (then: python -m playwright install chromium)

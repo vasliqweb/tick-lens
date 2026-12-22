@@ -299,6 +299,18 @@ def trades():
     return load()
 
 
+@router.get("/export.xlsx")
+def export_trades():
+    """All paper trades, their events and the account ledger as an Excel file (read-only)."""
+    from fastapi.responses import Response
+    from . import paper_export
+    from datetime import datetime
+    data = paper_export.build(load(), account_summary())
+    name = f"paper-trades-{datetime.now(paper_export.IST):%Y%m%d-%H%M}.xlsx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
 @router.post("/trades")
 async def open_trade(body: dict = Body(...)):
     sym = canonical(str(body.get("symbol") or ""))

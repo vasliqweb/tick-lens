@@ -509,16 +509,25 @@ const exitMarket = (t) => act(t, () => api(`/trades/${t.id}/exit`, { method: "PO
 
 // ------------------------------------------------------------------ trades panel
 let tab = "open";
+// every trade (all tabs), its events and the account ledger as an .xlsx file; read-only on the server
+function exportTrades() {
+  const a = document.createElement("a");
+  a.href = "/api/paper/export.xlsx"; a.download = "";
+  document.body.appendChild(a); a.click(); a.remove();
+  app.toast("Exporting trades to Excel…");
+}
 function render() {
   const el = side.pane("trades"); if (!el) return;
   const tools = $(".sp-tools", el), body = $(".sp-body", el);
-  tools.innerHTML = '<button data-a="new" title="New paper trade (Shift + P)">＋</button><button data-a="more" title="More">⋯</button>';
+  tools.innerHTML = '<button data-a="new" title="New paper trade (Shift + P)">＋</button><button data-a="export" title="Export all trades to Excel">⤓</button><button data-a="more" title="More">⋯</button>';
   tools.onclick = (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a;
     if (a === "new") openTicket();
+    if (a === "export") exportTrades();
     if (a === "more") {
       const r = e.target.getBoundingClientRect();
       LTVSettings.openMenu([
+        { label: "Export trades to Excel", icon: "⤓", action: exportTrades },
         { label: "Exit all open trades", icon: "⏏", disabled: !trades.some((t) => t.status === "open" || t.status === "pending"), action: async () => { if (await LTVSettings.confirm("Exit all open paper trades at market?", { title: "Exit all", ok: "Exit all", danger: true })) trades.filter((t) => t.status === "open" || t.status === "pending").forEach(exitMarket); } },
         { label: "Clear closed trades", icon: "⌫", disabled: !trades.some((t) => t.status === "closed" || t.status === "cancelled"), action: async () => { if (await LTVSettings.confirm("Delete all closed paper trades? Their P&L stops counting in capital.", { title: "Clear closed trades", ok: "Delete", danger: true })) { await api("/trades", { method: "DELETE" }); reload(); } } },
         { label: `Set capital (now ₹${fmt(acct?.capital ?? 500000, 0)})…`, icon: "₹", action: async () => {
