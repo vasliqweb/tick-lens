@@ -1251,24 +1251,75 @@ async function openKeys() {
   try { paint(await fetch("/api/creds").then((r) => r.json())); } catch (e) { body.innerHTML = `<div class="tvl-err">${esc(e.message)}</div>`; }
 }
 
-// Activity log: every action that reached the server, and every paper-trade event
+// Activity log: every action that reached the server, and every paper-trade event, in plain words
+const ACT_WORDS = [
+  [/^PUT \/api\/state$/, "Saved settings"],
+  [/^POST \/api\/paper\/trades$/, "Placed paper order"],
+  [/^PATCH \/api\/paper\/trades\/[^/]+$/, "Modified paper order"],
+  [/^POST \/api\/paper\/trades\/[^/]+\/exit$/, "Exited paper trade"],
+  [/^POST \/api\/paper\/trades\/[^/]+\/fill$/, "Paper order filled"],
+  [/^DELETE \/api\/paper\/trades\/[^/]+$/, "Deleted paper trade"],
+  [/^DELETE \/api\/paper\/trades$/, "Cleared paper trades"],
+  [/^PUT \/api\/paper\/account$/, "Changed paper capital"],
+  [/^POST \/api\/breeze\/connect$/, "Started broker login"],
+  [/^POST \/api\/breeze\/otp$/, "Entered login OTP"],
+  [/^POST \/api\/breeze\/cancel$/, "Cancelled broker login"],
+  [/^POST \/api\/broker$/, "Switched broker"],
+  [/^PUT \/api\/layouts\//, "Saved layout"], [/^POST \/api\/layouts/, "Saved layout"], [/^DELETE \/api\/layouts\//, "Deleted layout"],
+  [/^PUT \/api\/scripts\//, "Saved script"], [/^POST \/api\/scripts/, "Saved script"], [/^DELETE \/api\/scripts\//, "Deleted script"],
+  [/^POST \/api\/tv\/login$/, "Signed in to TradingView"], [/^POST \/api\/tv\/logout$/, "Signed out of TradingView"],
+  [/^POST \/api\/prefetch$/, "Started data download"],
+  [/^load$/, "Opened chart"], [/^replay_start$/, "Started bar replay"], [/^set_indicator$/, "Added / changed indicator"],
+  [/^remove_indicator$/, "Removed indicator"], [/^watch$/, "Watchlist changed"], [/^depth$/, "Market depth"],
+  [/^credentials\.update$/, "Saved keys"], [/^credentials\.import_env$/, "Imported keys from .env"],
+  [/^mirae\.login$/, "Mirae logged in"], [/^mirae\.login_failed$/, "Mirae login failed"],
+];
+const ACT_AREA = { ui: "You", ws: "Chart", system: "System" };
+const TRADE_WORDS = { created: "Order placed", filled: "Filled", modified: "Modified", partial: "Partly closed", closed: "Closed",
+  cancelled: "Cancelled", deleted: "Deleted", expired: "Expired", sl: "Stop loss hit", target: "Target hit" };
+function actWhat(a) {
+  for (const [re, w] of ACT_WORDS) if (re.test(a)) return w;
+  return a.replace(/^(GET|POST|PUT|PATCH|DELETE) \/api\//, (m, v) => v.toLowerCase() + " ").replace(/[/_]/g, " ");
+}
+function actDetail(r) {
+  const d = r.detail || {}, b = d.body && typeof d.body === "object" ? d.body : d;
+  const parts = [];
+  if (r.action === "load") return [d.symbol || r.target, d.tf, d.replay ? "replay" : ""].filter(Boolean).join(" · ");
+  if (r.action === "watch") { const it = d.items || []; return `${it.length} symbols: ${it.slice(0, 8).join(", ")}${it.length > 8 ? "…" : ""}`; }
+  if (r.action === "set_indicator") return d.title || r.target;
+  if (b.keys) parts.push((Array.isArray(b.keys) ? b.keys : []).join(", "));
+  for (const k of ["symbol", "side", "qty", "lots", "price", "entry", "sl", "target", "reason", "broker", "name", "capital", "error"])
+    if (b[k] != null && b[k] !== "" && typeof b[k] !== "object") parts.push(`${k} ${b[k]}`);
+  if (!parts.length && r.target && !/^[a-z]+=/.test(r.target)) parts.push(r.target);
+  return parts.join(" · ");
+}
 async function openActivity() {
   if (document.querySelector("#actDlg")) return;
   const d = document.createElement("dialog");
   d.id = "actDlg";
   d.innerHTML = `<form method="dialog" class="dlg tv-login act-dlg"><div class="dlg-head"><b>Activity</b><button value="cancel">✕</button></div>
-    <div class="act-bar"><select name="v"><option value="all">All actions</option><option value="trades">Trade events</option></select>
-    <input name="q" type="search" placeholder="Filter"><button type="button" data-a="more">Older</button></div><div class="act-list"></div></form>`;
+    <div class="act-bar"><select name="v"><option value="all">All actions</option><option value="trades">Paper-trade events</option></select>
+    <input name="q" type="search" placeholder="Filter (press Enter)"><button type="button" data-a="more">Load older</button></div><div class="act-list"></div></form>`;
   document.body.appendChild(d);
   const list = d.querySelector(".act-list"), sel = d.querySelector('[name="v"]'), q = d.querySelector('[name="q"]');
   let rows = [];
-  const ts = (t) => new Date(t * 1000).toLocaleString();
-  const det = (o) => esc(o == null ? "" : JSON.stringify(o)).slice(0, 400);
+  const ts = (t) => { const x = new Date(t * 1000); return `${x.toLocaleDateString(undefined, { day: "2-digit", month: "short" })} ${x.toLocaleTimeString(undefined, { hour12: false })}`; };
+  const full = (o) => esc(o == null ? "" : JSON.stringify(o, null, 1));
   const show = () => {
-    list.innerHTML = rows.length ? `<table class="act-t">` + rows.map((r) => sel.value === "trades"
-      ? `<tr><td>${ts(r.ts)}</td><td>${esc(r.event || "")}</td><td>${esc(r.symbol || "")}</td><td class="muted">${det(r.detail)}</td></tr>`
-      : `<tr><td>${ts(r.ts)}</td><td>${esc(r.source)}</td><td>${esc(r.action)}</td><td>${esc(r.target || "")}</td><td class="muted">${det(r.detail)}</td></tr>`).join("") + `</table>`
-      : `<p class="muted">Nothing yet.</p>`;
+    const tr = sel.value === "trades";
+    if (!rows.length) { list.innerHTML = `<p class="muted">Nothing yet.</p>`; return; }
+    list.innerHTML = `<table class="act-t"><colgroup><col class="c-t"><col class="c-a"><col class="c-w"><col></colgroup><thead><tr>` +
+      (tr ? `<th>Time</th><th>Trade</th><th>Event</th><th>Details</th>` : `<th>Time</th><th>By</th><th>Action</th><th>Details</th>`) + `</tr></thead><tbody>` +
+      rows.map((r) => {
+        if (tr) {
+          const dd = r.detail || {};
+          const det = ["price", "qty", "reason", "status"].filter((k) => dd[k] != null && typeof dd[k] !== "object").map((k) => `${k} ${dd[k]}`).join(" · ");
+          return `<tr title="${full(r.detail)}"><td>${ts(r.ts)}</td><td>${esc(r.symbol || r.trade)}</td><td>${esc(TRADE_WORDS[r.event] || r.event || "")}</td><td>${esc(det)}</td></tr>`;
+        }
+        const st = r.detail?.status, bad = st && st >= 400;
+        return `<tr class="${bad ? "bad" : ""}" title="${full(r.detail)}"><td>${ts(r.ts)}</td><td><span class="act-by ${esc(r.source)}">${esc(ACT_AREA[r.source] || r.source)}</span></td>` +
+          `<td>${esc(actWhat(r.action))}${bad ? ` <b class="dn">failed (${st})</b>` : ""}</td><td>${esc(actDetail(r))}</td></tr>`;
+      }).join("") + `</tbody></table>`;
   };
   const load = async (more = false) => {
     const url = sel.value === "trades" ? `/api/activity/trades?limit=500`

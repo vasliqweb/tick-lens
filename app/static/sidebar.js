@@ -52,6 +52,9 @@ rail.id = "rail";
 rail.innerHTML = PANELS.map(([id, title], k) => (k === TOP ? '<div class="rail-gap"></div>' : "") +
   `<button data-p="${id}" title="${title}">${ICONS[id]}<i class="badge hidden"></i></button>`).join("");
 aside.after(rail);
+// Activity log: opens the Activity dialog (not a side panel), right below Data cache
+$('[data-p="cache"]', rail).insertAdjacentHTML("afterend", `<button data-act="1" title="Activity log">${svg('<path d="M9 6h12M9 11h12M9 16h12M9 21h8"/><circle cx="5.5" cy="6" r=".9"/><circle cx="5.5" cy="11" r=".9"/><circle cx="5.5" cy="16" r=".9"/><circle cx="5.5" cy="21" r=".9"/>')}</button>`);
+$('[data-act]', rail).onclick = (e) => { e.stopPropagation(); window.LTVOpenActivity?.(); };
 const badge = (id, n) => { const b = $(`[data-p="${id}"] .badge`, rail); b.textContent = n > 99 ? "99+" : n; b.classList.toggle("hidden", !n); };
 
 let open = store("ltv.side", { open: "watchlist" }).open;

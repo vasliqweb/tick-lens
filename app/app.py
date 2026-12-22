@@ -605,6 +605,7 @@ async def ws_endpoint(ws: WebSocket):
             await ws.send_text(json.dumps(msg, allow_nan=False, default=float))
 
     sess = ChartSession(send)
+    last_logged: dict = {}
     quotes = QuoteWatcher(send)
     depth = DepthWatcher(send)
     try:
@@ -612,7 +613,14 @@ async def ws_endpoint(ws: WebSocket):
             m = json.loads(await ws.receive_text())
             op = m.get("op")
             if op in WS_LOGGED:
-                asyncio.create_task(asyncio.to_thread(userdb.log_activity, "ws", op, _ws_target(m), _ws_detail(m), client))
+                det = _ws_detail(m)
+                if op in ("watch", "depth"):          # resent on every reconnect / refresh: log only real changes
+                    if last_logged.get(op) == det:
+                        det = None
+                    else:
+                        last_logged[op] = det
+            if op in WS_LOGGED and det is not None:
+                asyncio.create_task(asyncio.to_thread(userdb.log_activity, "ws", op, _ws_target(m), det, client))
             try:
                 if op == "load":
                     await send({"type": "status", "msg": f"loading {m['symbol']}..."})
