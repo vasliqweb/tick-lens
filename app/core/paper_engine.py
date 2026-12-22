@@ -206,15 +206,19 @@ class Engine:
     async def trades(self) -> List[dict]:
         return await asyncio.to_thread(self.store.load)
 
-    async def mutate(self, tid: str, fn: Callable[[dict], Optional[str]]) -> Optional[dict]:
-        """Apply fn to the stored trade under the paper lock. fn returns a message (or None)."""
+    async def mutate(self, tid: str, fn: Callable[[dict], Optional[str]], first: Optional[Callable] = None) -> Optional[dict]:
+        """Apply fn to the stored trade under the paper lock. fn returns a message (or None).
+        first(all_, t), when given, runs before fn and may change the whole list (a partial exit adds a child trade);
+        when it returns a message fn is skipped."""
         def work():
             with self.store._lock:
                 all_ = self.store.load()
                 t = next((x for x in all_ if x["id"] == tid), None)
                 if t is None:
                     return None, None
-                msg = fn(t)
+                msg = first(all_, t) if first and t["status"] == "open" else None
+                if msg is None:
+                    msg = fn(t)
                 self.store.save(all_)
                 return t, msg
         t, msg = await asyncio.to_thread(work)
@@ -372,7 +376,7 @@ class Engine:
             if t["status"] == "pending":
                 await self.cancel(t["id"], "invalidated", f"✖ {t['symbol']} entry cancelled: index closed {c['c']:g} beyond SL {sl:g} before the fill")
             else:
-                await self.exit(t, "sl", f"index closed {c['c']:g} {'below' if bull else 'above'} {sl:g}")
+                await self.exit(t, "sl", f"index closed {c['c']:g} {'below' if bull else 'above'} {sl:g}", level="idxSl")
             return
         if mode in ("prevLow", "prevClose"):          # trail to the candle that just closed
             nxt = (c["l"] if bull else c["h"]) if mode == "prevLow" else c["c"]
@@ -410,15 +414,15 @@ class Engine:
             ix = self.px.get(cond["under"])
             tgt = t.get("idxTarget")
             if ix and tgt is not None and ix[1] > (t.get("entryAt") or 0) and (ix[0] >= tgt if bull else ix[0] <= tgt):
-                await self.exit(t, "target", f"index {ix[0]:g} reached {tgt:g}")
+                await self.exit(t, "target", f"index {ix[0]:g} reached {tgt:g}", level="idxTarget")
                 return
         op = self.px.get(t["symbol"])
         if op and op[1] > (t.get("entryAt") or 0):
             long = t["side"] == "buy"
             if t.get("sl") is not None and (op[0] <= t["sl"] if long else op[0] >= t["sl"]):
-                await self.exit(t, "sl", f"premium {op[0]:g} crossed SL {t['sl']:g}", confirm=("sl", t["sl"]))
+                await self.exit(t, "sl", f"premium {op[0]:g} crossed SL {t['sl']:g}", confirm=("sl", t["sl"]), level="sl")
             elif t.get("target") is not None and (op[0] >= t["target"] if long else op[0] <= t["target"]):
-                await self.exit(t, "target", f"premium {op[0]:g} reached {t['target']:g}", confirm=("target", t["target"]))
+                await self.exit(t, "target", f"premium {op[0]:g} reached {t['target']:g}", confirm=("target", t["target"]), level="target")
 
     async def try_fill(self, t: dict, now: float, force: bool) -> None:
         band = t.get("band")
@@ -460,7 +464,7 @@ class Engine:
             return f"✅ {'Bought' if long else 'Sold'} {x['qty']} {x['symbol']} @ {px:g}" + (f" (range {band['lo']:g} – {band['hi']:g})" if band else "")
         await self.mutate(t["id"], fill)
 
-    async def exit(self, t: dict, reason: str, why: str, confirm: Optional[tuple] = None) -> None:
+    async def exit(self, t: dict, reason: str, why: str, confirm: Optional[tuple] = None, level: Optional[str] = None) -> None:
         now = self.clock()
         if now < self.next_q.get(t["id"], 0) + CONFIRM_EVERY:
             return
@@ -478,6 +482,16 @@ class Engine:
         px = float((q.get("bid") if long else q.get("ask")) or q["last"])
         q = {**q, "at": now, "why": why}
 
+        icon = "🛑 Stop loss" if reason == "sl" else "🎯 Target"
+
+        def part(all_, x):           # lots set on the SL / target: close only those, the rest stays open
+            k = self.store.LEVEL_QTY.get(reason)
+            n = self.store._part_qty(x, x.get(k)) if k else None
+            if not n:
+                return None
+            c = self.store.split(all_, x, n, px, q, reason, level, why)
+            return f"{icon}: {x['symbol']} {n} of {n + x['qty']} exited @ {px:g} ({why}) P&L ₹{c['pnl']:,.2f} · {x['qty']} still open"
+
         def fn(x):
             if x["status"] != "open":
                 return None
@@ -485,9 +499,8 @@ class Engine:
             x.update(status="closed", exit=round(px, 4), exitAt=self.clock(), exitReason=reason, exitQuote=q, exitLimit=None,
                      pnl=round(sign * (px - x["entry"]) * x["qty"], 2))
             x["events"].append({"t": self.clock(), "e": "closed", "price": x["exit"], "reason": reason, "why": why})
-            icon = "🛑 Stop loss" if reason == "sl" else "🎯 Target"
             return f"{icon}: {x['symbol']} exited @ {px:g} ({why}) P&L ₹{x['pnl']:,.2f}"
-        await self.mutate(t["id"], fn)
+        await self.mutate(t["id"], fn, part)
 
     async def cancel(self, tid: str, reason: str, msg: str) -> None:
         def fn(x):

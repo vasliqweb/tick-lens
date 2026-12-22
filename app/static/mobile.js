@@ -363,7 +363,7 @@ function paintStrip() {
   if (!open.length) { strip.innerHTML = ""; window.dispatchEvent(new Event("resize")); return; }
   const tot = open.reduce((s, t) => s + (TR().pnlOf(t) || 0), 0), c = (v) => (v > 0 ? "up" : v < 0 ? "dn" : "");
   const chips = open.slice(0, 6).map((t) => { const p = TR().pnlOf(t);
-    return `<span class="m-pc" data-sym="${app.esc(t.symbol)}"><b class="${t.side === "buy" ? "up" : "dn"}">${t.side === "buy" ? "B" : "S"}</b> ${app.esc(t.symbol)} <i class="${c(p)}">${p == null ? (t.status === "pending" ? "LMT" : "–") : money(p)}</i></span>`; }).join("");
+    return `<span class="m-pc" data-sym="${app.esc(t.symbol)}"><b class="${t.side === "buy" ? "up" : "dn"}">${t.side === "buy" ? "B" : "S"} ${t.qty}</b> ${app.esc(t.symbol)} <i class="${c(p)}">${p == null ? (t.status === "pending" ? "LMT" : "–") : money(p)}</i></span>`; }).join("");
   const was = strip.dataset.n;
   strip.innerHTML = `<button class="m-pos-sum" title="Open paper trades"><small>${open.length} open</small><b class="${c(tot)}">${money(tot)}</b></button><div class="m-pos-list">${chips}</div>`;
   if (was !== String(open.length)) { strip.dataset.n = open.length; window.dispatchEvent(new Event("resize")); }

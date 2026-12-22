@@ -114,8 +114,13 @@ const cool = new Map();          // trade id -> no new trigger before this time 
 async function act(t, fn, msg) {
   busy.add(t.id);
   try {
-    const r = await fn(); replace(r);
-    if (msg && r.status !== t.status) {      // message from the server's real fill price, not the streamed tick
+    const r = await fn(); const c = r.partial; delete r.partial;
+    if (c) { trades.unshift(c); }
+    replace(r);
+    if (c && c.exitReason !== "partial") {          // an SL / target / exit limit set for some lots closed only those
+      const m = `${{ sl: "🛑 Stop loss hit", target: "🎯 Target hit", limit: "Exit limit filled" }[c.exitReason] || "Closed"}: ${label(c)} @ ${fmt(c.exit)} (${money(c.pnl)}) · ${r.qty} still open`;
+      stick(m, c.id); side.notify(m, "alert"); side.beep();
+    } else if (msg && r.status !== t.status) {      // message from the server's real fill price, not the streamed tick
       const real = r.status === "closed" ? `${{ sl: "🛑 Stop loss hit", target: "🎯 Target hit", limit: "Exit limit filled", market: "Exited" }[r.exitReason] || "Closed"}: ${label(r)} @ ${fmt(r.exit)} (${money(r.pnl)})`
         : r.status === "open" && t.status === "pending" ? `Entry filled: ${label(r)} @ ${fmt(r.entry)}` : msg;
       stick(real, t.id); side.notify(real, "alert"); side.beep();
@@ -155,21 +160,25 @@ const bullOf = (side_, right) => (side_ === "buy") === (right === "CE");
 
 // ------------------------------------------------------------------ order ticket
 function underOf(sym) { const m = FNO_RE.exec(sym); return m ? m[1] : sym; }
+// short name of the symbol whose price drives an option order: "NIFTY FUT" for "NIFTY 30DEC26 FUT", else the symbol
+const refName = (sym) => { const m = FNO_RE.exec(sym || ""); return m && !m[4] ? `${m[1]} FUT` : sym; };
 function openTicket(o = {}) {
   const chartSym = o.symbol || app.A().S.symbol, under = underOf(chartSym), isOpt = /(CE|PE)$/.test(chartSym) && FNO_RE.test(chartSym);
+  const isFut = FNO_RE.test(chartSym) && / FUT$/.test(chartSym);      // a futures chart: its own price can drive the option order
   const d = document.createElement("dialog");
   d.className = "pt-dlg";
   d.innerHTML = `<form method="dialog" class="dlg pt"><div class="dlg-head"><b>Paper trade · <span class="pt-und">${esc(under)}</span></b><button value="cancel">✕</button></div>
   <div class="pt-body">
     <div class="tabs pt-tabs"><button type="button" data-t="opt">Option</button><button type="button" data-t="sym">${esc(chartSym)}</button></div>
     <div class="pt-opt">
+      <div class="srow pt-ref"><span>Price from</span><span class="ctl"><span class="seg sm grow" data-k="ref" title="Which price picks the ATM strike and drives the trigger, SL and target"><button type="button" data-v="chart">${esc(refName(chartSym))}</button><button type="button" data-v="under">${esc(under)}</button></span></span></div>
       <div class="srow"><span>Type</span><span class="ctl"><span class="seg sm grow" data-k="right"><button type="button" data-v="CE">Call (CE)</button><button type="button" data-v="PE">Put (PE)</button></span></span></div>
       <div class="srow"><span>Strike</span><span class="ctl"><span class="seg sm grow" data-k="money"><button type="button" data-v="ITM">ITM</button><button type="button" data-v="ATM">ATM</button><button type="button" data-v="OTM">OTM</button></span>
         <select name="n" class="w-sm" title="Strikes away from ATM">${[1, 2, 3, 4, 5, 6, 8, 10].map((k) => `<option value="${k}">±${k}</option>`).join("")}</select></span></div>
       <div class="srow"><span>Expiry</span><span class="ctl"><select name="exp" class="grow"><option value="">loading…</option></select>
         <select name="step" class="w-sm" title="Strike grid">${[100, 50].map((k) => `<option value="${k}">${k} grid</option>`).join("")}</select></span></div>
       <div class="pt-contract muted">…</div>
-      <div class="srow"><span>Entry</span><span class="ctl"><span class="seg sm grow" data-k="when" title="Enter now, or when an index candle closes beyond a level (runs on the server)"><button type="button" data-v="now">Now</button><button type="button" data-v="index">Index close</button></span></span></div>
+      <div class="srow"><span>Entry</span><span class="ctl"><span class="seg sm grow" data-k="when" title="Enter now, or when an index candle closes beyond a level (runs on the server)"><button type="button" data-v="now">Now</button><button type="button" data-v="index" class="pt-whenidx">Index close</button></span></span></div>
       <div class="srow pt-idx"><span class="pt-idxlbl">When</span><span class="ctl"><span class="seg sm grow" data-k="dir"><button type="button" data-v="above">Closes above</button><button type="button" data-v="below">Closes below</button></span></span></div>
       <div class="srow pt-idx"><span>Level</span><span class="ctl"><input name="level" class="grow" type="number" step="0.05" placeholder="Index level"><select name="tf" class="w-sm" title="Candle timeframe">${TFS_TRIG.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></span></div>
     </div>
@@ -198,12 +207,15 @@ function openTicket(o = {}) {
   document.body.appendChild(d);
   const f = d.querySelector("form"), err = (m) => { d.querySelector(".pt-err").textContent = m || ""; };
   const st = { tab: isOpt || o.price != null ? "sym" : PREF.tab, right: PREF.right, money: PREF.money, side: PREF.side, etype: o.price != null ? "limit" : "market", slMode: PREF.slMode,
-    meta: null, opt: null, quote: null, optOk: false, when: PREF.when || "now", dir: "above", center: null };
+    meta: null, opt: null, quote: null, optOk: false, when: PREF.when || "now", dir: "above", center: null, ref: isFut ? (PREF.refFut || "chart") : "under" };
+  const refSym = () => (st.ref === "chart" ? chartSym : under), rn = () => refName(refSym());
+  const refPx = () => (refSym() === chartSym ? ltpOf(chartSym) : live(refSym()) ?? ltpOf(refSym()));
   if (o.price != null) f.limit.value = (+o.price).toFixed(2);
   st.dir = bullOf(st.side, st.right) ? "above" : "below";
   f.tol.value = PREF.tol ?? 1; f.anchor.value = PREF.anchor || "now"; f.tgK.value = PREF.tgK ?? 2;
   f.tf.value = TFS_TRIG.some(([v]) => v === app.A().S.tf) ? app.A().S.tf : (PREF.tf || 300);
-  { const sp = ltpOf(under); if (sp) f.level.value = (Math.round(sp / 5) * 5).toFixed(0); }
+  const setLevel0 = () => { const sp = refPx(); if (sp) f.level.value = (Math.round(sp / 5) * 5).toFixed(0); };
+  setLevel0();
   f.n.value = PREF.n; f.lots.value = PREF.lots; f.show.checked = PREF.show; f.watch.checked = PREF.watch; f.autoSl.checked = !!PREF.autoSl; f.step.value = 100; f.lotSize.value = 1;
   const segs = () => d.querySelectorAll(".seg[data-k]").forEach((s) => s.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === st[s.dataset.k])));
   const sym = () => (st.tab === "opt" ? st.opt?.symbol : chartSym);
@@ -221,9 +233,13 @@ function openTicket(o = {}) {
     d.querySelector(".pt-band").classList.toggle("hidden", !(st.tab === "opt" && st.etype === "limit"));
     f.anchor.classList.toggle("hidden", !idx);
     const bull = bullOf(st.side, st.right), up = bull ? "below" : "above";
-    const slOpts = [["prevLow", `Index closes ${up} previous candle ${bull ? "low" : "high"}`], ["prevClose", `Index closes ${up} previous candle close`],
-      ["index", `Index closes ${up} level`], ["premium", "Option premium"], ["none", "None"]];
-    const tgOpts = [["range", "Index: k × trigger candle range"], ["index", "Index reaches level"], ["premium", "Option premium"], ["none", "None"]];
+    const R = rn();
+    d.querySelector(".pt-ref").classList.toggle("hidden", !isFut || st.tab !== "opt");
+    d.querySelector(".pt-whenidx").textContent = `${R} close`;
+    f.level.placeholder = `${R} level`; f.slIdx.placeholder = f.tgIdx.placeholder = R;
+    const slOpts = [["prevLow", `${R} closes ${up} previous candle ${bull ? "low" : "high"}`], ["prevClose", `${R} closes ${up} previous candle close`],
+      ["index", `${R} closes ${up} level`], ["premium", "Option premium"], ["none", "None"]];
+    const tgOpts = [["range", `${R}: k × trigger candle range`], ["index", `${R} reaches level`], ["premium", "Option premium"], ["none", "None"]];
     for (const [sel, opts, def] of [[f.slRule, slOpts, PREF.slRule || "prevLow"], [f.tgRule, tgOpts, PREF.tgRule2 || "none"]]) {
       const v = sel.value || def;
       sel.innerHTML = opts.map(([k, l]) => `<option value="${k}">${l}</option>`).join(""); sel.value = v;
@@ -236,7 +252,7 @@ function openTicket(o = {}) {
     d.querySelector(".pt-asl").classList.toggle("hidden", !psl);
     const asl = psl && f.autoSl.checked;
     f.sl.disabled = asl; f.sl.placeholder = asl ? `auto: last candle ${st.side === "buy" ? "low" : "high"} at fill` : "optional";
-    d.querySelector(".pt-idxlbl").textContent = `When ${under}`;
+    d.querySelector(".pt-idxlbl").textContent = `When ${R}`;
     const rng = d.querySelector(".pt-range"), lp = price();
     if (bandOn && !trigAnchor && +f.limit.value > 0) {
       const c = +f.limit.value, lo = c * (1 - tol / 100), hi = c * (1 + tol / 100), inside = lp != null && lp >= lo && lp <= hi;
@@ -254,7 +270,7 @@ function openTicket(o = {}) {
     const avail = acct?.available, short = avail != null && e && e * qty > avail;
     d.querySelector(".pt-sum").innerHTML = (avail != null ? `Available <b class="${short ? "dn" : ""}">₹${fmt(avail)}</b>${short ? " · not enough capital" : ""}<br>` : "") + (e ? `Value ₹${fmt(e * qty)}${lv.sl != null ? ` · SL ${fmt(lv.sl)} risk <span class="dn">₹${fmt(risk)}</span>` : ""}${lv.target != null ? ` · TGT ${fmt(lv.target)} reward <span class="up">₹${fmt(rew)}</span>` : ""}${risk && rew ? ` · R:R 1:${fmt(rew / risk, 1)}` : ""}` : "");
     const go = d.querySelector(".pt-go");
-    go.textContent = idx ? `${st.side === "buy" ? "Buy" : "Sell"} when ${under} closes ${st.dir} ${f.level.value || "?"}`
+    go.textContent = idx ? `${st.side === "buy" ? "Buy" : "Sell"} when ${R} closes ${st.dir} ${f.level.value || "?"}`
       : `${st.side === "buy" ? "Buy" : "Sell"} ${sym() || ""}${st.etype === "market" && px ? ` @ ${fmt(px)}` : ""}`;
     go.className = `primary pt-go ${st.side}`;
     go.disabled = !sym() || (st.tab === "opt" && !st.optOk) || short;
@@ -269,7 +285,7 @@ function openTicket(o = {}) {
   let seq = 0, timer = 0;
   async function resolve(quick) {
     if (st.tab !== "opt" || !st.meta) return;
-    const my = ++seq, spot = under === chartSym ? ltpOf(under) : live(under);
+    const my = ++seq, spot = refPx();
     const qs = new URLSearchParams({ under, right: st.right, money: st.money, n: f.n.value, expiry: f.exp.value, step: f.step.value });
     if (spot) qs.set("spot", spot);
     if (!quick) d.querySelector(".pt-contract").textContent = "Finding contract…";
@@ -278,7 +294,7 @@ function openTicket(o = {}) {
       if (my !== seq) return;
       st.opt = r; st.quote = r.quote; st.optOk = true; err("");
       const q = r.quote;
-      d.querySelector(".pt-contract").innerHTML = `<b>${esc(r.symbol)}</b> · spot ${fmt(r.spot)} · ATM ${fmt(r.atm, 0)}${r.offGrid ? ` · <span class="dn">${fmt(r.target, 0)} not listed, nearest used</span>` : ""}<br>` +
+      d.querySelector(".pt-contract").innerHTML = `<b>${esc(r.symbol)}</b> · ${esc(rn())} ${fmt(r.spot)} · ATM ${fmt(r.atm, 0)}${r.offGrid ? ` · <span class="dn">${fmt(r.target, 0)} not listed, nearest used</span>` : ""}<br>` +
         (q ? `LTP <b>${fmt(q.last)}</b>${q.bid ? ` · bid ${fmt(q.bid)}` : ""}${q.ask ? ` · ask ${fmt(q.ask)}` : ""}` : '<span class="dn">no premium quote</span>');
       if (!q) st.optOk = false;
     } catch (e) { if (my === seq) { st.optOk = false; st.opt = null; d.querySelector(".pt-contract").textContent = ""; err(e.message); } }
@@ -311,7 +327,8 @@ function openTicket(o = {}) {
     const k = b.closest(".seg").dataset.k; st[k] = b.dataset.v;
     if (k === "etype" && st.etype === "limit" && !f.limit.value) { const p = price(); if (p) f.limit.value = (+p).toFixed(2); }   // locked: the range stays on this price
     if (k === "side" || k === "right") st.dir = bullOf(st.side, st.right) ? "above" : "below";
-    if (k === "right" || k === "money") resolve(); else paint();
+    if (k === "ref") { setLevel0(); PREF.refFut = st.ref; savePref(); }
+    if (k === "right" || k === "money" || k === "ref") resolve(); else paint();
   });
   f.n.onchange = f.exp.onchange = f.step.onchange = () => resolve();
   f.addEventListener("input", (e) => { if (!["n", "exp", "step"].includes(e.target.name)) paint(); });
@@ -328,18 +345,18 @@ function openTicket(o = {}) {
     const anchor = idx && band ? f.anchor.value : "now";
     if (st.etype === "limit" && anchor === "now" && !Number.isFinite(entry)) { err("Enter a limit price"); return; }
     if (idx && st.etype === "limit" && !band) { err("Set a tolerance above 0 % for an index-triggered limit"); return; }
-    if (idx && !(+f.level.value > 0)) { err(`Enter the ${under} trigger level`); return; }
+    if (idx && !(+f.level.value > 0)) { err(`Enter the ${rn()} trigger level`); return; }
     const body = { symbol: s, side: st.side, lots: +f.lots.value || 1, lotSize: +f.lotSize.value || 1, entryType: st.etype, limit: st.etype === "limit" ? entry : null,
-      price: px, sl: lv.sl, target: lv.target, show: f.show.checked, under: st.tab === "opt" ? under : (FNO_RE.exec(s)?.[1] || null),
+      price: px, sl: lv.sl, target: lv.target, show: f.show.checked, under: st.tab === "opt" ? refSym() : (FNO_RE.exec(s)?.[1] || null),
       spot: st.tab === "opt" ? st.opt?.spot : null, src: app.srcFor(s), autoSl: f.sl.disabled };        // disabled = Auto Stop Loss on and the premium SL applies
     if (band) Object.assign(body, { entryType: "band", limit: null, band: { pct: tol, anchor, center: anchor === "now" ? entry : null } });
     if (idx) {
-      body.cond = { under, tf: +f.tf.value, dir: st.dir, level: +f.level.value };
+      body.cond = { under: refSym(), tf: +f.tf.value, dir: st.dir, level: +f.level.value };
       body.rules = { sl: { mode: f.slRule.value, value: +f.slIdx.value || null }, target: { mode: f.tgRule.value, k: +f.tgK.value || 2, value: +f.tgIdx.value || null } };
       if (f.slRule.value !== "premium") body.sl = null;
       if (f.tgRule.value !== "premium") body.target = null;
-      if (body.rules.sl.mode === "index" && !body.rules.sl.value) { err("Enter the index SL level"); return; }
-      if (body.rules.target.mode === "index" && !body.rules.target.value) { err("Enter the index target level"); return; }
+      if (body.rules.sl.mode === "index" && !body.rules.sl.value) { err(`Enter the ${rn()} SL level`); return; }
+      if (body.rules.target.mode === "index" && !body.rules.target.value) { err(`Enter the ${rn()} target level`); return; }
     }
     const go = d.querySelector(".pt-go"); go.disabled = true; go.textContent = "Placing…";
     try {
@@ -396,18 +413,20 @@ async function migrateOldOrders() {      // orders made with the old Alerts-pane
 // ------------------------------------------------------------------ modify / exit-limit dialog
 function modify(t, focus = "sl") {
   const d = document.createElement("dialog"), pend = t.status === "pending";
-  const ltp = ltpOf(t.symbol);
+  const ltp = ltpOf(t.symbol), u = unitN(t), max = t.qty / u, partOk = t.status === "open" && max > 1;
+  const lotsBox = (k) => (partOk ? `<input name="${k}N" class="w-sm" type="number" min="1" max="${max}" step="1" value="${lvlQty(t, k) / u}" title="${isCash(t) ? "Qty" : "Lots"} this closes"><span class="unit">of ${max} ${isCash(t) ? "qty" : "lots"}</span>` : "");
   d.innerHTML = `<form method="dialog" class="dlg pt"><div class="dlg-head"><b>${esc(t.symbol)}</b><button value="cancel">✕</button></div><div class="pt-body">
     <p class="muted">${esc(label(t))} @ ${t.entry != null ? fmt(t.entry) : esc(pendingText(t))} · LTP ${fmt(ltp)}</p>
     ${pend ? `<div class="srow"><span>Quantity</span><span class="ctl"><input name="lots" class="grow" type="number" min="1" step="1" value="${t.lots}"><span class="unit">${t.lotSize > 1 ? `lots × ${t.lotSize} = <b class="pt-mq">${t.qty}</b>` : "qty"}</span></span></div>` : ""}
     ${pend && t.engine !== "server" && t.limit != null ? `<div class="srow"><span>${t.entryType === "stop" ? "Stop" : "Limit"} price</span><span class="ctl"><input name="limit" class="grow" type="number" step="0.05" value="${t.limit}"></span></div>` : ""}
     ${pend && t.engine === "server" && t.band?.center != null ? `<div class="srow"><span>Limit price</span><span class="ctl"><input name="center" class="grow" type="number" step="0.05" value="${t.band.center}"><span class="unit">±${fmt(t.band.pct, 1)}%</span></span></div>` : ""}
     <div class="srow"><span>Stop loss</span><span class="ctl"><input name="sl" class="grow" type="number" step="0.05" value="${t.sl ?? ""}" placeholder="${t.autoSl ? "auto: last candle at fill" : "none"}"></span></div>
-    <div class="srow"><span>Target</span><span class="ctl"><input name="target" class="grow" type="number" step="0.05" value="${t.target ?? ""}" placeholder="none"></span></div>
-    ${t.engine === "server" && t.cond ? `<div class="srow"><span>Index SL</span><span class="ctl"><input name="idxSl" class="grow" type="number" step="0.05" value="${t.idxSl ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
-      <div class="srow"><span>Index target</span><span class="ctl"><input name="idxTarget" class="grow" type="number" step="0.05" value="${t.idxTarget ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
+    <div class="srow"><span>Target</span><span class="ctl"><input name="target" class="grow" type="number" step="0.05" value="${t.target ?? ""}" placeholder="none">${lotsBox("target")}</span></div>
+    ${t.engine === "server" && t.cond ? `<div class="srow"><span>${esc(refName(t.cond.under))} SL</span><span class="ctl"><input name="idxSl" class="grow" type="number" step="0.05" value="${t.idxSl ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
+      <div class="srow"><span>${esc(refName(t.cond.under))} target</span><span class="ctl"><input name="idxTarget" class="grow" type="number" step="0.05" value="${t.idxTarget ?? ""}" placeholder="${t.cond.phase === "armed" ? "set at trigger" : "none"}" ${t.cond.phase === "armed" ? "disabled" : ""}></span></div>
       ${t.cond.phase === "armed" ? `<div class="srow"><span>Trigger level</span><span class="ctl"><input name="level" class="grow" type="number" step="0.05" value="${t.cond.level}"></span></div>` : ""}` : ""}
-    ${t.status === "open" && t.engine !== "server" ? `<div class="srow"><span>Exit limit</span><span class="ctl"><input name="exitLimit" class="grow" type="number" step="0.05" value="${t.exitLimit ?? ""}" placeholder="none"></span></div>` : ""}
+    ${t.status === "open" && t.engine !== "server" ? `<div class="srow"><span>Exit limit</span><span class="ctl"><input name="exitLimit" class="grow" type="number" step="0.05" value="${t.exitLimit ?? ""}" placeholder="none">${lotsBox("exitLimit")}</span></div>` : ""}
+    ${partOk ? `<p class="muted pt-note">The SL closes all ${t.qty} qty. A target / exit limit can close only some ${isCash(t) ? "qty" : "lots"}; the rest stays open with the same SL.</p>` : ""}
     <div class="tvl-err pt-err"></div></div>
     <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Cancel</button><button value="ok" class="primary">Save</button></div></form>`;
   document.body.appendChild(d);
@@ -418,6 +437,13 @@ function modify(t, focus = "sl") {
     e.preventDefault();
     const body = { sl: f.sl.value || null, target: f.target.value || null };
     if (f.exitLimit) body.exitLimit = f.exitLimit.value || null;
+    for (const k of ["target", "exitLimit"]) {
+      const box = f[`${k}N`]; if (!box) continue;
+      const n = Math.floor(+box.value || 0);
+      if (!(n >= 1 && n <= max)) { d.querySelector(".pt-err").textContent = `${k === "target" ? "Target" : "Exit limit"} ${isCash(t) ? "qty" : "lots"}: enter 1 – ${max}`; return; }
+      const q = n >= max ? null : n * u, was = lvlQty(t, k) >= t.qty ? null : lvlQty(t, k);
+      if (q !== was) body[`${k}Qty`] = q;
+    }
     if (f.lots && +f.lots.value !== t.lots) body.lots = f.lots.value;
     if (f.limit && +f.limit.value !== t.limit) body.limit = f.limit.value;
     if (f.center && +f.center.value !== t.band.center) body.center = f.center.value;
@@ -434,10 +460,14 @@ const setLevel = (id, k, v) => { const t = trades.find((x) => x.id === id); if (
 const isCash = (t) => t.kind === "CASH" || !(t.lotSize > 1);
 const exitPart = (t, qty) => act(t, async () => {
   const r = await api(`/trades/${t.id}/exit`, { method: "POST", body: { reason: "market", price: ltpOf(t.symbol), qty } });
-  const c = r.partial; delete r.partial;
-  if (c) { trades.unshift(c); const m = `Partly exited: ${label(c)} @ ${fmt(c.exit)} (${money(c.pnl)}) · ${r.qty} still open`; stick(m, c.id); side.notify(m, "alert"); }
+  const c = r.partial;
+  if (c) { const m = `Partly exited: ${label(c)} @ ${fmt(c.exit)} (${money(c.pnl)}) · ${r.qty} still open`; stick(m, c.id); side.notify(m, "alert"); }
   return r;
 });
+// lots (F&O) / qty (cash) a target or exit limit closes; null = every open lot. The SL always closes all.
+const unitN = (t) => (isCash(t) ? 1 : t.lotSize || 1);
+const lvlQty = (t, k) => { const q = t[{ target: "targetQty", exitLimit: "exitLimitQty" }[k]]; return q != null && q < t.qty ? q : t.qty; };
+const lvlTag = (t, k) => { const q = lvlQty(t, k); return q < t.qty ? ` · ${isCash(t) ? `${q} qty` : `${q / unitN(t)}/${t.lots}L`}` : ""; };
 function exitDialog(t) {
   const cash = isCash(t), lot = t.lotSize || 1, unit = cash ? "Qty" : "Lots", max = cash ? t.qty : t.lots;
   const d = document.createElement("dialog");
@@ -546,10 +576,10 @@ function condLine(t) {  // "Index Close" trades: the index condition, its trigge
 function row(t) {
   const px = ltpOf(t.symbol), p = pnlOf(t, px), base = t.entry ? t.entry * t.qty : null;
   const st = t.status === "pending" ? `${pendingText(t)} · waiting` : t.status === "cancelled" ? `Cancelled${t.exitReason && t.exitReason !== "cancelled" ? ` (${{ expired: "expired", invalidated: "SL before fill", missed: "target before fill" }[t.exitReason] || t.exitReason})` : ""}` :
-    t.status === "closed" ? `${fmt(t.entry)} → ${fmt(t.exit)} · ${{ sl: "SL hit", target: "Target hit", limit: "Exit limit", market: "Exited", partial: "Partial exit" }[t.exitReason] || t.exitReason}` :
+    t.status === "closed" ? `${fmt(t.entry)} → ${fmt(t.exit)} · ${{ sl: "SL hit", target: "Target hit", limit: "Exit limit", market: "Exited", partial: "Partial exit" }[t.exitReason] || t.exitReason}${t.partial && t.exitReason !== "partial" ? " (part)" : ""}` :
     `${fmt(t.entry)} → <b>${fmt(px)}</b>${t.origQty ? ` · ${t.qty} of ${t.origQty} open · booked <span class="${cls(t.booked)}">${money(t.booked)}</span>` : ""}`;
   const ix = t.engine === "server" && (t.status === "open" || t.status === "pending") ? `<span class="pt-chips">${t.cond?.phase === "armed" ? `<i data-a="level" title="Trigger level">⚡ ${esc(t.cond.under)} ${t.cond.dir} ${fmt(t.cond.level)}</i>` : ""}${t.idxSl != null ? `<i class="dn" data-a="idxSl" title="Index SL (candle close)">iSL ${fmt(t.idxSl)}</i>` : ""}${t.idxTarget != null ? `<i class="up" data-a="idxTarget" title="Index target">iTGT ${fmt(t.idxTarget)}</i>` : ""}</span>` : "";
-  const chips = t.status === "open" || t.status === "pending" ? ix + `<span class="pt-chips">${t.sl != null ? `<i class="dn" data-a="sl">SL ${fmt(t.sl)}</i>` : t.autoSl ? '<i class="dn" data-a="sl" title="Auto Stop Loss: last closed candle low (buy) / high (sell), set when the order fills">SL auto</i>' : '<i data-a="sl">+ SL</i>'}${t.target != null ? `<i class="up" data-a="target">TGT ${fmt(t.target)}</i>` : '<i data-a="target">+ TGT</i>'}${t.exitLimit != null ? `<i data-a="exitLimit">Exit @ ${fmt(t.exitLimit)}</i>` : ""}</span>` : "";
+  const chips = t.status === "open" || t.status === "pending" ? ix + `<span class="pt-chips">${t.sl != null ? `<i class="dn" data-a="sl">SL ${fmt(t.sl)}</i>` : t.autoSl ? '<i class="dn" data-a="sl" title="Auto Stop Loss: last closed candle low (buy) / high (sell), set when the order fills">SL auto</i>' : '<i data-a="sl">+ SL</i>'}${t.target != null ? `<i class="up" data-a="target">TGT ${fmt(t.target)}${lvlTag(t, "target")}</i>` : '<i data-a="target">+ TGT</i>'}${t.exitLimit != null ? `<i data-a="exitLimit">Exit @ ${fmt(t.exitLimit)}${lvlTag(t, "exitLimit")}</i>` : ""}</span>` : "";
   const acts = t.status === "open" ? `<button data-a="edit" title="Modify SL / target">Modify</button><button data-a="exitLimit" title="Exit at a limit price">Exit limit</button><button data-a="exit" class="pt-x" title="${(isCash(t) ? t.qty : t.lots) > 1 ? `Exit all or part (${isCash(t) ? "qty" : "lots"}) at market` : "Exit now at market"}">Exit</button>`
     : t.status === "pending" ? '<button data-a="edit" title="Modify price, quantity, SL / target">Modify</button><button data-a="exit" class="pt-x" title="Cancel the order">Cancel</button>' : '<button data-a="del" title="Delete">✕</button>';
   return `<div class="pt-row ${t.status}" data-id="${t.id}">
@@ -589,8 +619,9 @@ function linesFor(sym) {
       else out.push({ id: t.id, k: "entry", price: t.entry, color: p == null ? "#2962ff" : p >= 0 ? "#089981" : "#f23645", style: 0, width: 2, title: `${lead} ${p == null ? "" : money(p)}` });
       const ref = t.entry ?? t.limit, at = (v) => money(sign(t) * (v - ref) * t.qty);
       if (t.sl != null) out.push({ id: t.id, k: "sl", price: t.sl, color: "#f23645", style: 2, title: `SL ${at(t.sl)}`, drag: true });
-      if (t.target != null) out.push({ id: t.id, k: "target", price: t.target, color: "#089981", style: 2, title: `TGT ${at(t.target)}`, drag: true });
-      if (t.exitLimit != null) out.push({ id: t.id, k: "exitLimit", price: t.exitLimit, color: "#ff9800", style: 2, title: `EXIT LMT ${at(t.exitLimit)}`, drag: true });
+      const atQ = (v, k) => money(sign(t) * (v - ref) * lvlQty(t, k)) + lvlTag(t, k);
+      if (t.target != null) out.push({ id: t.id, k: "target", price: t.target, color: "#089981", style: 2, title: `TGT ${atQ(t.target, "target")}`, drag: true });
+      if (t.exitLimit != null) out.push({ id: t.id, k: "exitLimit", price: t.exitLimit, color: "#ff9800", style: 2, title: `EXIT LMT ${atQ(t.exitLimit, "exitLimit")}`, drag: true });
     }
     if (t.engine === "server" && t.cond && t.cond.under === sym && t.symbol !== sym) {      // index trigger / index SL / index target on the underlying
       const m = FNO_RE.exec(t.symbol), nm = m ? `${m[3]} ${m[4]}` : t.symbol;

@@ -315,6 +315,7 @@ async def open_trade(body: dict = Body(...)):
          "qty": lots * lot_size, "under": canonical(body["under"]) if body.get("under") else None,
          "spot": _num(body.get("spot"), "spot"), "kind": ("OPT" if sym.endswith(("CE", "PE")) else "FUT") if FNO_RE.match(sym) else "CASH",
          "entryType": entry_type, "limit": limit, "sl": sl, "target": target, "exitLimit": None,
+         "targetQty": None, "exitLimitQty": None,
          "show": bool(body.get("show", True)), "autoSl": bool(body.get("autoSl")), "src": src, "status": "pending", "createdAt": now, "algorithmVersion": ALGO,
          "entry": None, "entryAt": None, "entryQuote": None, "exit": None, "exitAt": None, "exitReason": None, "exitQuote": None,
          "events": [{"t": now, "e": "created", "type": entry_type, "limit": limit}]}
@@ -351,6 +352,7 @@ async def open_trade(body: dict = Body(...)):
     return t
 
 
+LEVEL_QTY = {"target": "targetQty", "limit": "exitLimitQty"}   # exit reason -> qty field (the SL always closes every lot)
 SL_MODES = ("prevLow", "prevClose", "index", "premium", "none")
 TG_MODES = ("range", "index", "premium", "none")
 
@@ -451,6 +453,11 @@ def update_trade(tid: str, body: dict = Body(...)):
             for k in ("sl", "target", "exitLimit"):
                 if k in body:
                     t[k] = changed[k] = _num(body[k], k)
+            for k in LEVEL_QTY.values():          # lots each level closes (units; None = the whole position)
+                if k in body:
+                    v = _part_qty(t, body[k], what=k)
+                    if v != t.get(k):
+                        t[k] = changed[k] = v
             if t.get("engine") == "server":
                 for k in ("idxSl", "idxTarget"):
                     if k in body:
@@ -620,46 +627,70 @@ async def exit_trade(tid: str, body: dict = Body(...)):
         if not q:
             q = {"last": seen, "source": body.get("src") or "stream", "at": time.time()}
         q = {**q, "streamPrice": _num(body.get("price"), "price")}
+    if reason in LEVEL_QTY:
+        part = _part_qty(t, t.get(LEVEL_QTY[reason]))
+        if part:
+            return _close_part(tid, part, px, q, reason, {"limit": "exitLimit"}.get(reason, reason))
     if part:
         return _close_part(tid, part, px, q)
     return _close(tid, px, reason, q)
 
 
-def _part_qty(t: dict, v) -> Optional[int]:
-    """Units to close for a partial exit; None = the whole position."""
+def _part_qty(t: dict, v, what: str = "qty") -> Optional[int]:
+    """Units to close for a partial exit; None = the whole position (also when v is the whole open qty or more
+    for a stored level qty, which can outlive earlier partial exits)."""
     if v in (None, ""):
         return None
-    q = _num(v, "qty")
+    q = _num(v, what)
     lot = int(t.get("lotSize") or 1)
     if q != int(q) or int(q) % lot:
         raise HTTPException(400, f"quantity must be a whole number of lots ({lot} each)" if lot > 1 else "quantity must be a whole number")
     q = int(q)
-    if q > t["qty"]:
+    if q > t["qty"] and what == "qty":
         raise HTTPException(400, f"only {t['qty']} open")
-    return None if q == t["qty"] else q
+    return None if q >= t["qty"] else q
 
 
-def _close_part(tid: str, qty: int, px: float, q: dict) -> dict:
-    """Book `qty` units at px as a closed child trade (parentId) and keep the rest open on the parent."""
+def split(all_: list, t: dict, qty: int, px: float, q: dict, reason: str = "partial", level: Optional[str] = None,
+          why: Optional[str] = None) -> dict:
+    """Book `qty` units of open trade t at px as a closed child trade (parentId) inserted in all_; the rest stays open
+    on t. reason: partial (manual market exit) | sl | target | limit. level: the level that fired (sl, target,
+    exitLimit, idxSl, idxTarget); it is removed from the lots left, so it does not fire again on them."""
+    if qty >= t["qty"]:
+        raise HTTPException(409, f"only {t['qty']} open")
+    now, lot = time.time(), int(t.get("lotSize") or 1)
+    sign = 1 if t["side"] == "buy" else -1
+    pnl = round(sign * (px - t["entry"]) * qty, 2)
+    child = copy.deepcopy(t)
+    child.update(id="t" + uuid.uuid4().hex[:10], parentId=t["id"], qty=qty, lots=qty // lot, status="closed", show=False,
+                 exit=round(px, 4), exitAt=now, exitReason=reason, exitQuote=q, exitLimit=None, pnl=pnl, partial=True)
+    child["events"].append({"t": now, "e": "closed", "price": child["exit"], "reason": reason, "qty": qty, **({"why": why} if why else {})})
+    t.setdefault("origQty", t["qty"])
+    t.update(qty=t["qty"] - qty, lots=(t["qty"] - qty) // lot)
+    t["booked"] = round((t.get("booked") or 0) + pnl, 2)
+    if level:
+        t[level] = None
+        if level in ("idxSl", "idxTarget") and t.get("rules"):
+            t["rules"]["sl" if level == "idxSl" else "target"]["mode"] = "none"
+        if level in ("target", "exitLimit"):
+            t[LEVEL_QTY[{"exitLimit": "limit"}.get(level, level)]] = None
+    for k in LEVEL_QTY.values():          # a level set for more lots than are left now closes all of them
+        if t.get(k) is not None and t[k] >= t["qty"]:
+            t[k] = None
+    t["events"].append({"t": now, "e": "partial", "qty": qty, "price": child["exit"], "pnl": pnl, "child": child["id"],
+                        "reason": reason, **({"level": level} if level else {})})
+    all_.insert(all_.index(t), child)
+    return child
+
+
+def _close_part(tid: str, qty: int, px: float, q: dict, reason: str = "partial", level: Optional[str] = None) -> dict:
+    """Book `qty` units at px as a closed child trade and keep the rest open on the parent."""
     with _lock:
         all_ = load()
         t = _find(all_, tid)
         if t["status"] != "open":
             return t
-        if qty >= t["qty"]:
-            raise HTTPException(409, f"only {t['qty']} open")
-        now, lot = time.time(), int(t.get("lotSize") or 1)
-        sign = 1 if t["side"] == "buy" else -1
-        pnl = round(sign * (px - t["entry"]) * qty, 2)
-        child = copy.deepcopy(t)
-        child.update(id="t" + uuid.uuid4().hex[:10], parentId=t["id"], qty=qty, lots=qty // lot, status="closed", show=False,
-                     exit=round(px, 4), exitAt=now, exitReason="partial", exitQuote=q, exitLimit=None, pnl=pnl)
-        child["events"].append({"t": now, "e": "closed", "price": child["exit"], "reason": "partial", "qty": qty})
-        t.setdefault("origQty", t["qty"])
-        t.update(qty=t["qty"] - qty, lots=(t["qty"] - qty) // lot)
-        t["booked"] = round((t.get("booked") or 0) + pnl, 2)
-        t["events"].append({"t": now, "e": "partial", "qty": qty, "price": child["exit"], "pnl": pnl, "child": child["id"]})
-        all_.insert(all_.index(t), child)
+        child = split(all_, t, qty, px, q, reason, level)
         save(all_)
     if t.get("engine") == "server":
         from .paper_engine import Engine
