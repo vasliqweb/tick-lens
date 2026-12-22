@@ -6,7 +6,8 @@ Mirae Asset MAPS Trading API, Type A (docs: https://tradingapi.miraeassetmaps.in
 
 Login without hands (TOTP):
   1. Enable TOTP once at trade.miraeassetmaps.in > menu > Trading APIs > Enable TOTP, and keep its secret.
-  2. .env:  MIRAE_API_KEY, MIRAE_USER_ID, MIRAE_PASSWORD, MIRAE_TOTP_SECRET
+  2. Keys page (saved encrypted in the TickLens database, core/userdb.py): MIRAE_API_KEY, MIRAE_USER_ID,
+     MIRAE_PASSWORD, MIRAE_TOTP_SECRET
   3. TickLens logs in at start-up and again each trading morning (08:35 IST, after Mirae's 07:00-08:30 start of day):
      POST connect/login (user id + password), then POST session/verifytotp (api key + the 6-digit code computed
      here from the secret). With TOTP on, Mirae sends no SMS OTP. The access token lasts until midnight / 12 h and is
@@ -59,7 +60,7 @@ DATA_PER_MIN = int(os.environ.get("MIRAE_DATA_PER_MIN", "55"))      # Mirae: dat
 QUOTE_PER_MIN = int(os.environ.get("MIRAE_QUOTE_PER_MIN", "600"))   # Mirae: quote APIs 20/s
 PRICE_DIV = 100.0                                                    # feed prices are in paise (Mirae SDK)
 LOGIN_AT = (8, 35)                                                   # IST, daily fresh login on trading days
-NEED_OTP = "Mirae login needs the SMS OTP: add MIRAE_TOTP_SECRET to .env for automatic login, or press Connect"
+NEED_OTP = "Mirae login needs the SMS OTP: save the TOTP secret on the Keys page for automatic login, or press Connect"
 # Breeze interval names used by the app -> Mirae Type A interval names
 INTERVAL = {"1minute": "minute", "3minute": "3minute", "5minute": "5minute", "10minute": "10minute",
             "15minute": "15minute", "30minute": "30minute", "60minute": "60minute", "1day": "day"}
@@ -319,6 +320,14 @@ def build_master(text: str, today: Optional[date] = None) -> dict:
             "eq_by": {e["symbol"]: e for e in eq}}
 
 
+def _audit(action: str, target: str = "", detail=None):
+    try:
+        from . import userdb
+        userdb.log_activity("system", action, target, detail)
+    except Exception:  # pragma: no cover
+        pass
+
+
 def _ist_now() -> datetime:
     return bz._ist_now()
 
@@ -401,7 +410,7 @@ class MiraeHub(bz.BreezeHub):
         env = _env()
         miss = [k for k in REQUIRED if not env.get(k)]
         if miss:
-            raise RuntimeError("Mirae login needs " + ", ".join(miss) + " in .env")
+            raise RuntimeError("Mirae login needs " + ", ".join(miss) + " on the Keys page")
         if not env.get("MIRAE_TOTP_SECRET"):
             raise RuntimeError(NEED_OTP)
         c = MiraeClient(env["MIRAE_API_KEY"])
@@ -415,6 +424,7 @@ class MiraeHub(bz.BreezeHub):
             tok = c.verify_totp(totp(env["MIRAE_TOTP_SECRET"]))
         self._save_token(env["MIRAE_API_KEY"], tok)
         log.info("Mirae session ready (TOTP login)")
+        _audit("mirae.login", "totp")
         return c
 
     def _open_session(self) -> MiraeClient:
@@ -493,13 +503,14 @@ class MiraeHub(bz.BreezeHub):
                 done = day
             except Exception as e:
                 log.warning("Mirae daily login failed (retry in 5 min): %s", e)
+                _audit("mirae.login_failed", "daily", {"error": str(e)[:200]})
                 await asyncio.sleep(240)
 
     async def connect_start(self) -> dict:
         self.last_error = ""
         miss = missing_config()
         if miss:
-            raise RuntimeError("Mirae login needs " + ", ".join(miss) + " in .env")
+            raise RuntimeError("Mirae login needs " + ", ".join(miss) + " on the Keys page")
         env = _env()
         await self._drop()
         try:
@@ -530,6 +541,7 @@ class MiraeHub(bz.BreezeHub):
             self.flow.prompt = str(e)[:200]
             return self.status()
         self._save_token(c.api_key, tok)
+        _audit("mirae.login", "otp")
         self.loop = asyncio.get_running_loop()
         async with self._login_lock:
             self._use(c)

@@ -56,6 +56,11 @@ def save(trades: list) -> None:
     tmp = STORE.with_suffix(".tmp")
     tmp.write_text(json.dumps(trades, indent=1))
     os.replace(tmp, STORE)
+    try:                                                # every trade and trade event also goes to the database
+        from . import userdb
+        userdb.record_trades(trades)
+    except Exception as e:
+        log.warning("trade history not saved to the database: %s", e)
 
 
 def load_account() -> dict:

@@ -1105,7 +1105,7 @@ const BRK = () => (bz.broker || broker?.active) === "mirae" ? "Mirae" : "Breeze"
 const bzOtpWait = () => bz.login?.stage === "otp";
 const bzPaint = () => {
   const b = $("#bzBtn"); if (!b) return;
-  b.classList.toggle("hidden", !S.breezeOk);
+  b.classList.remove("hidden");                     // always shown: it is also the way to the Keys page
   const feedBad = bz.connected && bz.feed?.failed > 0;
   b.dataset.st = bz.renewing ? "wait" : feedBad ? "err" : bz.connected ? "on" : bz.error ? "err" : "off";
   const n = BRK();
@@ -1142,18 +1142,20 @@ function openBreeze() {
     const st = busy ? `${SPIN} ${busy}`
       : bz.connected && bz.feed?.failed > 0 ? `<span class="bz-dot off"></span> Connected, but the live tick feed is refused for ${bz.feed.failed} symbols. Reconnect to restore ticks.`
       : bz.connected ? `<span class="bz-dot on"></span> Connected${bz.updated ? ` · token from ${esc(bz.updated)}` : ""}` : `<span class="bz-dot off"></span> Not connected`;
-    const miss = bz.missing?.length ? `<p class="tvl-why">Add to .env first: ${bz.missing.map(esc).join(", ")}</p>` : "";
+    const miss = bz.missing?.length ? `<p class="tvl-why">Add these on the Keys page first: ${bz.missing.map(esc).join(", ")}</p>` : "";
     const how = BRK() === "Mirae"
-      ? (bz.totp ? "Mirae logs in by itself with your .env user id, password and TOTP secret: at start-up and every trading morning at 08:35. Connect forces a fresh login now."
-        : "Connect logs in to Mirae with your .env user id and password; Mirae sends an OTP to your mobile. Add MIRAE_TOTP_SECRET to .env to log in automatically instead.")
-      : "Connect logs in to ICICI with your .env user id and password. ICICI sends an OTP to your mobile; enter it here. The new session token is saved to .env.";
+      ? (bz.totp ? "Mirae logs in by itself with the user id, password and TOTP secret saved on the Keys page: at start-up and every trading morning at 08:35. Connect forces a fresh login now."
+        : "Connect logs in to Mirae with the user id and password from the Keys page; Mirae sends an OTP to your mobile. Save the TOTP secret on the Keys page to log in automatically instead.")
+      : "Connect logs in to ICICI with the user id and password from the Keys page. ICICI sends an OTP to your mobile; enter it here. The new session token is saved in the TickLens database.";
     const opts = (broker?.brokers || []).map((x) => `<option value="${x.id}" ${x.id === (broker.chosen || broker.active) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
     const sw = broker ? `<div class="bz-broker"><label>Live broker <select name="broker" ${broker.pinned_by_env ? "disabled" : ""}>${opts}</select></label>
       <span class="muted">${broker.pinned_by_env ? "Set by LIVE_BROKER in .env" : broker.restart ? "Saved. Restart TickLens to switch." : "Switching needs a TickLens restart."}</span></div>` : "";
     body.innerHTML = `<p>${st}</p>${miss}<p class="muted">${how}</p>${sw}
       <div class="tvl-err">${esc(msg || (busy ? "" : bz.error) || "")}</div>
-      <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
+      <div class="dlg-foot"><button type="button" data-a="keys">Keys</button><button type="button" data-a="log">Activity</button><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
     body.querySelector(".primary").onclick = connect;
+    body.querySelector('[data-a="keys"]').onclick = () => { d.close(); openKeys(); };
+    body.querySelector('[data-a="log"]').onclick = () => { d.close(); openActivity(); };
     const sel = body.querySelector('select[name="broker"]');
     if (sel) sel.onchange = async () => {
       try { broker = await bzPost("/api/broker", { broker: sel.value }); paint(broker.restart ? "Saved. Restart TickLens to use the new broker." : ""); }
@@ -1209,6 +1211,80 @@ function openBreeze() {
   d.showModal();
   paint(); bzStatus().then(() => document.querySelector("#bzDlg") && !sending && !body.querySelector(".spin") && paint());
 }
+// Keys page: broker / Telegram credentials, saved encrypted in the TickLens database (values never come back here)
+async function openKeys() {
+  if (document.querySelector("#keysDlg")) return;
+  const d = document.createElement("dialog");
+  d.id = "keysDlg";
+  d.innerHTML = `<form method="dialog" class="dlg tv-login keys-dlg"><div class="dlg-head"><b>Keys</b><button value="cancel">✕</button></div><div class="tvl-body"></div></form>`;
+  document.body.appendChild(d);
+  const body = d.querySelector(".tvl-body");
+  const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "");
+  const paint = (st, msg = "") => {
+    const groups = {};
+    st.keys.forEach((k) => (groups[k.group] ||= []).push(k));
+    const left = st.env_leftovers?.length ? `<p class="tvl-why">Saved in the database${st.imported?.length ? " (copied from .env)" : ""}. These can now be deleted from .env: ${st.env_leftovers.map(esc).join(", ")}</p>` : "";
+    body.innerHTML = `<p class="muted">Stored encrypted in userstate/ticklens.db. Saved values are never shown; type a new one to replace it.</p>${left}` +
+      Object.entries(groups).map(([g, ks]) => `<fieldset class="keys-g"><legend>${esc(g)}</legend>` + ks.map((k) => `
+        <div class="srow"><span>${esc(k.label)}</span><span class="ctl"><input name="${k.key}" type="${k.secret ? "password" : "text"}" autocomplete="off" spellcheck="false"
+          placeholder="${k.set ? "saved · " + esc(when(k.updated)) : "not set"}">${k.set ? `<label class="muted"><input type="checkbox" data-clear="${k.key}"> clear</label>` : ""}</span></div>`).join("") + `</fieldset>`).join("") +
+      `<div class="tvl-err">${esc(msg)}</div><div class="dlg-foot"><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary">Save</button></div>`;
+    body.querySelector(".primary").onclick = async () => {
+      const values = {}, clear = [];
+      body.querySelectorAll("input[name]").forEach((i) => { if (i.value.trim()) values[i.name] = i.value.trim(); });
+      body.querySelectorAll("input[data-clear]:checked").forEach((i) => clear.push(i.dataset.clear));
+      if (!Object.keys(values).length && !clear.length) return paint(st, "Nothing to save");
+      try {
+        const r = await fetch("/api/creds", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values, clear }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.detail || `HTTP ${r.status}`);
+        const fresh = await fetch("/api/creds").then((x) => x.json());
+        paint(fresh, `Saved: ${j.changed.length} key(s)`);
+        fetch("/api/config").then((x) => x.json()).then((c) => { S.breezeOk = !!c.breeze; bzStatus(); }).catch(() => {});
+      } catch (e) { paint(st, e.message); }
+    };
+  };
+  d.onclose = () => d.remove();
+  d.showModal();
+  body.innerHTML = `<p>${SPIN} Loading…</p>`;
+  try { paint(await fetch("/api/creds").then((r) => r.json())); } catch (e) { body.innerHTML = `<div class="tvl-err">${esc(e.message)}</div>`; }
+}
+
+// Activity log: every action that reached the server, and every paper-trade event
+async function openActivity() {
+  if (document.querySelector("#actDlg")) return;
+  const d = document.createElement("dialog");
+  d.id = "actDlg";
+  d.innerHTML = `<form method="dialog" class="dlg tv-login act-dlg"><div class="dlg-head"><b>Activity</b><button value="cancel">✕</button></div>
+    <div class="act-bar"><select name="v"><option value="all">All actions</option><option value="trades">Trade events</option></select>
+    <input name="q" type="search" placeholder="Filter"><button type="button" data-a="more">Older</button></div><div class="act-list"></div></form>`;
+  document.body.appendChild(d);
+  const list = d.querySelector(".act-list"), sel = d.querySelector('[name="v"]'), q = d.querySelector('[name="q"]');
+  let rows = [];
+  const ts = (t) => new Date(t * 1000).toLocaleString();
+  const det = (o) => esc(o == null ? "" : JSON.stringify(o)).slice(0, 400);
+  const show = () => {
+    list.innerHTML = rows.length ? `<table class="act-t">` + rows.map((r) => sel.value === "trades"
+      ? `<tr><td>${ts(r.ts)}</td><td>${esc(r.event || "")}</td><td>${esc(r.symbol || "")}</td><td class="muted">${det(r.detail)}</td></tr>`
+      : `<tr><td>${ts(r.ts)}</td><td>${esc(r.source)}</td><td>${esc(r.action)}</td><td>${esc(r.target || "")}</td><td class="muted">${det(r.detail)}</td></tr>`).join("") + `</table>`
+      : `<p class="muted">Nothing yet.</p>`;
+  };
+  const load = async (more = false) => {
+    const url = sel.value === "trades" ? `/api/activity/trades?limit=500`
+      : `/api/activity?limit=200&q=${encodeURIComponent(q.value)}${more && rows.length ? `&before=${rows[rows.length - 1].id}` : ""}`;
+    const got = await fetch(url).then((r) => r.json()).catch(() => []);
+    rows = more ? rows.concat(got) : got;
+    show();
+  };
+  sel.onchange = () => load();
+  q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); load(); } };
+  d.querySelector('[data-a="more"]').onclick = () => load(true);
+  d.onclose = () => d.remove();
+  d.showModal();
+  load();
+}
+window.LTVOpenKeys = openKeys;
+window.LTVOpenActivity = openActivity;
 if (!EMBED) { $("#bzBtn").onclick = openBreeze; setInterval(bzStatus, 30000); }
 
 // watchlist with live quotes

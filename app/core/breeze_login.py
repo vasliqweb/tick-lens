@@ -145,6 +145,12 @@ async def _browser_login(env: Dict[str, str], get_otp: OtpSource, shots: Path) -
 
 
 def _write_env(path: Path, token: str):
+    """New Breeze session token: kept in the TickLens database. A .env other than the app's own (tests, a custom
+    path) still gets the line, the way it used to."""
+    from . import userdb
+    if Path(path).resolve() == userdb.ENV_PATH.resolve():
+        userdb.set_creds({"BREEZE_SESSION_TOKEN": token}, source="system")
+        return
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True) if path.exists() else []
     lines = [l for l in lines if not l.startswith(SESSION_STAMP)]
     stamp = f"{SESSION_STAMP}{datetime.now(IST):%Y-%m-%d %H:%M:%S} IST\n"

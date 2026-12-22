@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -44,6 +44,10 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 LOCAL_HOSTS |= {h.strip().lower() for h in os.environ.get("LTV_ALLOWED_HOSTS", "").split(",") if h.strip()}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+from core import userdb
+
+_DB_START = userdb.startup()                 # credentials: .env imported once, then database -> os.environ
+
 app = FastAPI(title="TickLens")
 app.include_router(paper_router)            # paper trading (simulated, no broker orders)
 
@@ -69,6 +73,85 @@ async def _breeze_monitor():
     if os.environ.get("BREEZE_API_KEY") or active_broker() == "mirae":
         from core.breeze_monitor import Monitor
         app.state.breeze_monitor = asyncio.create_task(Monitor(BreezeHub.get(), BROOT / ".env", CACHE / "alerts.json").run())
+
+
+class ActivityLog:
+    """Every UI action that changes something (POST / PUT / PATCH / DELETE on /api) goes to the activity log,
+    with the request body (passwords, tokens, OTPs and key values redacted) and the response status."""
+    SKIP = ("/api/creds",)                       # logged by userdb.set_creds itself, key names only
+    BRIEF = {"/api/state": "keys", "/api/layouts": "name", "/api/scripts": "size"}
+
+    def __init__(self, app_):
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS") or not scope["path"].startswith("/api/") \
+                or scope["path"].startswith(self.SKIP):
+            return await self.app(scope, receive, send)
+        body, status = bytearray(), {"code": 0}
+
+        async def rcv():
+            m = await receive()
+            if m["type"] == "http.request" and len(body) < 200_000:
+                body.extend(m.get("body", b""))
+            return m
+
+        async def snd(m):
+            if m["type"] == "http.response.start":
+                status["code"] = m["status"]
+            await send(m)
+        try:
+            await self.app(scope, rcv, snd)
+        finally:
+            path = scope["path"]
+            try:
+                detail = json.loads(body) if body else None
+            except ValueError:
+                detail = None
+            kind = next((v for k, v in self.BRIEF.items() if path.startswith(k)), None)
+            if kind == "keys" and isinstance(detail, dict):
+                detail = {"keys": sorted((detail.get("keys") or {}).keys())[:50]}
+            elif kind == "name" and isinstance(detail, dict):
+                detail = {"name": detail.get("name")}
+            elif kind == "size":
+                detail = {"bytes": len(body)}
+            q = scope.get("query_string", b"").decode()[:300]
+            client = (scope.get("client") or ("", 0))[0]
+            await asyncio.to_thread(userdb.log_activity, "ui", f"{scope['method']} {path}", q,
+                                    {"body": detail, "status": status["code"]}, client)
+
+
+app.add_middleware(ActivityLog)
+
+
+@app.get("/api/creds")
+def creds_status():
+    """Which broker / alert keys are saved (never their values)."""
+    return {"keys": userdb.cred_status(), "env_leftovers": userdb.env_leftovers(), "imported": _DB_START["imported"]}
+
+
+@app.put("/api/creds")
+def creds_save(request: Request, body: dict = Body(...)):
+    """{"values": {KEY: "new value"}, "clear": [KEY, ...]}. Empty values are ignored (keep what is saved)."""
+    if not _same_origin(request):
+        raise HTTPException(403, "settings can only be changed from the TickLens page itself")
+    vals = {k: v for k, v in (body.get("values") or {}).items() if isinstance(v, str) and v.strip()}
+    vals.update({k: None for k in (body.get("clear") or [])})
+    try:
+        changed = userdb.set_creds(vals, source="ui", client=request.client.host if request.client else "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"changed": changed, "keys": userdb.cred_status()}
+
+
+@app.get("/api/activity")
+def activity_log(limit: int = 200, before: int = 0, q: str = "", source: str = ""):
+    return userdb.activity(limit, before or None, q, source)
+
+
+@app.get("/api/activity/trades")
+def activity_trades(limit: int = 500, trade: str = ""):
+    return userdb.trade_events(limit, trade)
 
 
 @app.middleware("http")
@@ -488,6 +571,26 @@ def _same_origin(ws: WebSocket) -> bool:
     return urlparse(origin).netloc == ws.headers.get("host") and urlparse(origin).hostname in LOCAL_HOSTS
 
 
+# chart / watchlist actions sent over the websocket that go to the activity log (scrolling, replay steps and
+# volume-profile drags are too frequent to be useful there)
+WS_LOGGED = {"load", "replay_start", "set_indicator", "remove_indicator", "watch", "depth"}
+
+
+def _ws_target(m: dict) -> str:
+    return str(m.get("symbol") or m.get("id") or "")[:120]
+
+
+def _ws_detail(m: dict) -> dict:
+    op = m.get("op")
+    if op == "load":
+        return {k: m.get(k) for k in ("source", "symbol", "tf", "extended", "replay") if m.get(k) is not None}
+    if op == "set_indicator":
+        return {"title": title_of(m.get("code") or "", str(m.get("id") or "")), "inputs": m.get("inputs")}
+    if op == "watch":
+        return {"items": [i if isinstance(i, str) else i.get("symbol") for i in (m.get("items") or [])][:100]}
+    return {k: v for k, v in m.items() if k not in ("op", "code")}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     if not _same_origin(ws):
@@ -495,6 +598,7 @@ async def ws_endpoint(ws: WebSocket):
         return
     await ws.accept()
     lock = asyncio.Lock()
+    client = ws.client.host if ws.client else ""
 
     async def send(msg):
         async with lock:
@@ -507,6 +611,8 @@ async def ws_endpoint(ws: WebSocket):
         while True:
             m = json.loads(await ws.receive_text())
             op = m.get("op")
+            if op in WS_LOGGED:
+                asyncio.create_task(asyncio.to_thread(userdb.log_activity, "ws", op, _ws_target(m), _ws_detail(m), client))
             try:
                 if op == "load":
                     await send({"type": "status", "msg": f"loading {m['symbol']}..."})

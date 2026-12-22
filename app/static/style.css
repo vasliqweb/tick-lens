@@ -870,3 +870,17 @@ body.m .ind-table:not(.collapsed) { max-width: calc(100% - 16px); font-size: 11p
 body.m .wl-depth { font-size: 13px; padding: 6px 12px 8px; }
 body.m .wl-item .dp { padding: 4px 6px; }
 .wl-item:has(.dp.on) .wl-tags { display: none !important; }
+/* Keys page + Activity log */
+.keys-dlg { width: min(520px, 94vw); }
+.keys-dlg .keys-g { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 4px 10px 6px; }
+.keys-dlg legend { padding: 0 4px; font-weight: 600; }
+.keys-dlg .srow input[name] { width: 220px; }
+.keys-dlg .srow label { font-size: 11px; white-space: nowrap; }
+.act-dlg { width: min(920px, 96vw); }
+.act-dlg .act-bar { display: flex; gap: 6px; padding: 8px 12px; }
+.act-dlg .act-bar input { flex: 1; }
+.act-dlg .act-list { max-height: 65vh; overflow: auto; padding: 0 12px 12px; }
+.act-t { width: 100%; border-collapse: collapse; font-size: 12px; }
+.act-t td { padding: 3px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.act-t td:first-child { white-space: nowrap; }
+.act-t td.muted { word-break: break-all; }

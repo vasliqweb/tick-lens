@@ -53,18 +53,27 @@ The **Breeze** button's dialog has a **Live broker** switch: Breeze (ICICI Direc
 `core/mirae.py`). The choice is saved in `cache/broker.json` (or pin it with `LIVE_BROKER=mirae` in `.env`) and takes
 effect after a TickLens restart. Charts, watchlist, depth, paper trading and index volume work the same on either.
 
-```
-MIRAE_API_KEY=...        # trade.miraeassetmaps.in > Trading APIs > generate API key (valid ~1 year)
-MIRAE_USER_ID=...
-MIRAE_PASSWORD=...
-MIRAE_TOTP_SECRET=...    # Trading APIs > Enable TOTP: the secret (or the otpauth:// link) behind the QR code
-```
+Keys (on the **Keys** page, see below): Mirae API key (trade.miraeassetmaps.in > Trading APIs, valid ~1 year),
+user id, password, and the TOTP secret (Trading APIs > Enable TOTP: the secret, or the otpauth:// link, behind the QR).
 
-With `MIRAE_TOTP_SECRET` set there is no daily OTP: TickLens logs in at start-up and every trading morning at 08:35 IST
+With the TOTP secret saved there is no daily OTP: TickLens logs in at start-up and every trading morning at 08:35 IST
 (login + TOTP code computed from the secret). The day's token is kept in `cache/mirae/session.json`. Without the secret,
 Connect works like Breeze (Mirae SMSes an OTP, you type it in). Mirae data goes to `data/Mirae/` and `cache/mirae/`,
 never mixed with Breeze. Not available from Mirae: option OI history per strike (Options Positioning needs Breeze),
 OI in candles. Data APIs allow 1 call a second, so the first index-volume load is slower than on Breeze.
+
+## Keys page and activity log (TickLens database)
+
+Broker and Telegram credentials live in `userstate/ticklens.db` (SQLite), entered on the **Keys** page (broker
+button > Keys). They are stored encrypted with a key in `userstate/ticklens.key` (a copy of the .db alone does not
+reveal them) and are never sent back to the browser. On first start, keys found in `.env` are copied in once; the
+page then lists the ones you can delete from `.env`. The Breeze session token from Connect is saved there too.
+Keys can only be changed from the TickLens page on this machine or an allowed host (`LTV_ALLOWED_HOSTS`).
+
+The same database keeps an **activity log** (broker button > Activity): every change sent from the UI (paper
+orders, exits, modifications, settings / drawings / watchlist saves by key name, layouts, scripts, broker logins and
+switches, chart loads and indicators) with passwords, tokens and OTPs redacted, plus every paper-trade event
+(created, filled, modified, partial, closed, cancelled, deleted), including the ones the server order engine makes.
 
 ## One source at a time, one name for every symbol
 The **Yahoo | Breeze** switch in the top bar sets the source for the chart and the whole watchlist.

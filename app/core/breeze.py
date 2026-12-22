@@ -113,6 +113,15 @@ def load_env(path: Path = ROOT / ".env") -> None:
 def _token_stamp() -> str:
     from .breeze_login import SESSION_STAMP
     try:
+        from . import userdb
+        st = next((c for c in userdb.cred_status() if c["key"] == "BREEZE_SESSION_TOKEN" and c["set"]), None)
+        if st:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            return datetime.fromtimestamp(st["updated"], ZoneInfo(IST)).strftime("%Y-%m-%d %H:%M:%S IST")
+    except Exception:
+        pass
+    try:
         for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
             if line.startswith(SESSION_STAMP):
                 return line[len(SESSION_STAMP):].strip()
@@ -128,6 +137,15 @@ def _ist_now():
 
 
 def _file_token(path: Path = ROOT / ".env") -> str:
+    """The stored session token (TickLens database first, then a token pasted into .env by hand)."""
+    try:
+        from . import userdb
+        if path == ROOT / ".env":
+            tok = userdb.get_cred("BREEZE_SESSION_TOKEN")
+            if tok:
+                return tok
+    except Exception:
+        pass
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip().startswith("BREEZE_SESSION_TOKEN="):
