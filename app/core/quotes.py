@@ -188,6 +188,8 @@ class QuoteWatcher:
 # ---------------------------------------------------------------- market depth (Breeze only)
 def depth_token(l1: str) -> str | None:
     """Breeze level-1 token '4.1!2885' -> market-depth token '4.2!2885' (same exchange, data type 2)."""
+    if l1 and l1.startswith("M!"):            # Mirae: depth arrives in the same "full" packet as the price
+        return l1
     if not l1 or ".1!" not in l1:
         return None
     return l1.replace(".1!", ".2!", 1)

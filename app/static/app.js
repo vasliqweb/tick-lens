@@ -1100,17 +1100,20 @@ window.LTVTvLogin = openTvLogin;
 
 // Breeze connection: Connect logs in to ICICI (ICICI SMSes an OTP), the OTP is typed here (phones may auto-fill it)
 let bz = { connected: false };
+let broker = null;                                   // /api/broker: {active, chosen, restart, brokers}
+const BRK = () => (bz.broker || broker?.active) === "mirae" ? "Mirae" : "Breeze";
 const bzOtpWait = () => bz.login?.stage === "otp";
 const bzPaint = () => {
   const b = $("#bzBtn"); if (!b) return;
   b.classList.toggle("hidden", !S.breezeOk);
   const feedBad = bz.connected && bz.feed?.failed > 0;
   b.dataset.st = bz.renewing ? "wait" : feedBad ? "err" : bz.connected ? "on" : bz.error ? "err" : "off";
-  b.title = bzOtpWait() ? "Breeze: enter the OTP ICICI sent to your mobile · click"
-    : bz.renewing ? "Breeze: logging in…"
-    : feedBad ? `Breeze connected, but the live tick feed is refused for ${bz.feed.failed} symbols (charts use polled 1m candles, no ticks recorded): ${bz.feed.error} · click to reconnect`
-    : bz.connected ? "Breeze connected" + (bz.updated ? ` · token from ${bz.updated}` : "")
-    : "Breeze not connected · click to connect";
+  const n = BRK();
+  b.title = bzOtpWait() ? `${n}: enter the OTP sent to your mobile · click`
+    : bz.renewing ? `${n}: logging in…`
+    : feedBad ? `${n} connected, but the live tick feed is refused for ${bz.feed.failed} symbols (charts use polled 1m candles, no ticks recorded): ${bz.feed.error} · click to reconnect`
+    : bz.connected ? `${n} connected` + (bz.updated ? ` · token from ${bz.updated}` : "")
+    : `${n} not connected · click to connect`;
 };
 const bzStatus = () => (EMBED ? Promise.resolve() : fetch("/api/breeze/status").then((r) => r.json()).then((d) => { bz = d; bzPaint(); }).catch(() => {}));
 const bzPost = async (path, body) => {
@@ -1123,14 +1126,14 @@ function openBreeze() {
   if (document.querySelector("#bzDlg")) return;
   const d = document.createElement("dialog");
   d.id = "bzDlg";
-  d.innerHTML = `<form method="dialog" class="dlg tv-login bz-dlg"><div class="dlg-head"><b>Breeze (ICICI Direct)</b><button value="cancel">✕</button></div><div class="tvl-body"></div></form>`;
+  d.innerHTML = `<form method="dialog" class="dlg tv-login bz-dlg"><div class="dlg-head"><b>${BRK() === "Mirae" ? "Mirae Asset MAPS" : "Breeze (ICICI Direct)"}</b><button value="cancel">✕</button></div><div class="tvl-body"></div></form>`;
   document.body.appendChild(d);
   const body = d.querySelector(".tvl-body");
   let ac = null, timer = null, sending = false;
   const stopOtp = () => { ac?.abort(); ac = null; clearInterval(timer); timer = null; };
   const done = () => {
     stopOtp(); bzPaint(); paint();
-    status("Breeze connected", "live");
+    status(`${BRK()} connected`, "live");
     quotes.clear(); sendWatch(); each("all", (c) => c.setSymbol(c.S.symbol));
   };
   const paint = (msg = "", busy = "") => {
@@ -1140,16 +1143,28 @@ function openBreeze() {
       : bz.connected && bz.feed?.failed > 0 ? `<span class="bz-dot off"></span> Connected, but the live tick feed is refused for ${bz.feed.failed} symbols. Reconnect to restore ticks.`
       : bz.connected ? `<span class="bz-dot on"></span> Connected${bz.updated ? ` · token from ${esc(bz.updated)}` : ""}` : `<span class="bz-dot off"></span> Not connected`;
     const miss = bz.missing?.length ? `<p class="tvl-why">Add to .env first: ${bz.missing.map(esc).join(", ")}</p>` : "";
-    body.innerHTML = `<p>${st}</p>${miss}<p class="muted">Connect logs in to ICICI with your .env user id and password. ICICI sends an OTP to your mobile; enter it here. The new session token is saved to .env.</p>
+    const how = BRK() === "Mirae"
+      ? (bz.totp ? "Mirae logs in by itself with your .env user id, password and TOTP secret: at start-up and every trading morning at 08:35. Connect forces a fresh login now."
+        : "Connect logs in to Mirae with your .env user id and password; Mirae sends an OTP to your mobile. Add MIRAE_TOTP_SECRET to .env to log in automatically instead.")
+      : "Connect logs in to ICICI with your .env user id and password. ICICI sends an OTP to your mobile; enter it here. The new session token is saved to .env.";
+    const opts = (broker?.brokers || []).map((x) => `<option value="${x.id}" ${x.id === (broker.chosen || broker.active) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+    const sw = broker ? `<div class="bz-broker"><label>Live broker <select name="broker" ${broker.pinned_by_env ? "disabled" : ""}>${opts}</select></label>
+      <span class="muted">${broker.pinned_by_env ? "Set by LIVE_BROKER in .env" : broker.restart ? "Saved. Restart TickLens to switch." : "Switching needs a TickLens restart."}</span></div>` : "";
+    body.innerHTML = `<p>${st}</p>${miss}<p class="muted">${how}</p>${sw}
       <div class="tvl-err">${esc(msg || (busy ? "" : bz.error) || "")}</div>
       <div class="dlg-foot"><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
     body.querySelector(".primary").onclick = connect;
+    const sel = body.querySelector('select[name="broker"]');
+    if (sel) sel.onchange = async () => {
+      try { broker = await bzPost("/api/broker", { broker: sel.value }); paint(broker.restart ? "Saved. Restart TickLens to use the new broker." : ""); }
+      catch (e) { paint(e.message); }
+    };
   };
   const webOtp = "OTPCredential" in window && /Android/i.test(navigator.userAgent) && !!navigator.credentials;
   const paintOtp = (msg = "") => {
     stopOtp();
     let left = bz.login?.expires_in || 0;
-    body.innerHTML = `<p>ICICI sent an OTP to your registered mobile.</p>
+    body.innerHTML = `<p>${BRK() === "Mirae" ? "Mirae" : "ICICI"} sent an OTP to your registered mobile.</p>
       <label class="bz-otp"><input name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8" placeholder="OTP" aria-label="OTP"></label>
       <p class="muted bz-left"></p>
       <div class="tvl-err">${esc(msg || bz.login?.prompt || "")}</div>
@@ -1183,7 +1198,7 @@ function openBreeze() {
     }
   };
   const connect = async () => {
-    paint("", "Logging in to ICICI…"); bz.renewing = true; bzPaint();
+    paint("", `Logging in to ${BRK() === "Mirae" ? "Mirae" : "ICICI"}…`); bz.renewing = true; bzPaint();
     try {
       bz = await bzPost("/api/breeze/connect");
       if (bz.connected && !bzOtpWait()) return done();
@@ -2422,6 +2437,8 @@ renderWatchlist();
 fetch("/api/config").then((r) => r.json()).then((c) => {
   const was = srcFor(S.symbol);
   S.breezeOk = !!c.breeze;
+  broker = c.broker || null;
+  if (broker?.active === "mirae") { SRC_NAME.breeze = "Mirae"; SRC_TAG.breeze = "Mirae"; }
   S.source = c.breeze ? "breeze" : "yf"; save(); bzStatus();
   renderWatchlist(); sendWatch();
   if (srcFor(S.symbol) !== was) loadSymbol();

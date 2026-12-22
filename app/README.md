@@ -47,6 +47,25 @@ changes the times, `BREEZE_ALERTS=0` turns them off on a machine.
 (list from NSE archives, built-in Nifty 50 fallback) plus live tick volume. The first load of a timeframe
 takes about a minute (50 stocks); later loads use the cache.
 
+## Mirae Asset MAPS (switch broker, login without OTP typing)
+
+The **Breeze** button's dialog has a **Live broker** switch: Breeze (ICICI Direct) or Mirae Asset MAPS (Type A API,
+`core/mirae.py`). The choice is saved in `cache/broker.json` (or pin it with `LIVE_BROKER=mirae` in `.env`) and takes
+effect after a TickLens restart. Charts, watchlist, depth, paper trading and index volume work the same on either.
+
+```
+MIRAE_API_KEY=...        # trade.miraeassetmaps.in > Trading APIs > generate API key (valid ~1 year)
+MIRAE_USER_ID=...
+MIRAE_PASSWORD=...
+MIRAE_TOTP_SECRET=...    # Trading APIs > Enable TOTP: the secret (or the otpauth:// link) behind the QR code
+```
+
+With `MIRAE_TOTP_SECRET` set there is no daily OTP: TickLens logs in at start-up and every trading morning at 08:35 IST
+(login + TOTP code computed from the secret). The day's token is kept in `cache/mirae/session.json`. Without the secret,
+Connect works like Breeze (Mirae SMSes an OTP, you type it in). Mirae data goes to `data/Mirae/` and `cache/mirae/`,
+never mixed with Breeze. Not available from Mirae: option OI history per strike (Options Positioning needs Breeze),
+OI in candles. Data APIs allow 1 call a second, so the first index-volume load is slower than on Breeze.
+
 ## One source at a time, one name for every symbol
 The **Yahoo | Breeze** switch in the top bar sets the source for the chart and the whole watchlist.
 Symbols use NSE names everywhere: `RELIANCE`, `M&M`, `NIFTY`, `BANKNIFTY`, `FINNIFTY`, `NIFTYIT`.

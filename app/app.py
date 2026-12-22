@@ -60,7 +60,13 @@ async def _breeze_monitor():
     """Telegram alert at 09:00 and 22:00 IST when the Breeze session is dead (nothing else is sent)."""
     from core.breeze import BreezeHub, CACHE, ROOT as BROOT, load_env
     load_env()
-    if os.environ.get("BREEZE_API_KEY"):
+    from core.broker import active_broker
+    if active_broker() == "mirae":
+        from core.mirae import missing_config
+        if missing_config():
+            return
+        asyncio.create_task(BreezeHub.get().start())      # TOTP login now, and a fresh one every trading morning
+    if os.environ.get("BREEZE_API_KEY") or active_broker() == "mirae":
         from core.breeze_monitor import Monitor
         app.state.breeze_monitor = asyncio.create_task(Monitor(BreezeHub.get(), BROOT / ".env", CACHE / "alerts.json").run())
 
@@ -247,9 +253,33 @@ def breeze_cancel():
 @app.get("/api/config")
 def config():
     from core.breeze import load_env
+    from core import broker
     import os
     load_env()
-    return {"breeze": all(os.environ.get(k) for k in ("BREEZE_API_KEY", "BREEZE_API_SECRET"))}
+    if broker.active_broker() == "mirae":
+        from core.mirae import missing_config
+        ok = not missing_config()
+    else:
+        ok = all(os.environ.get(k) for k in ("BREEZE_API_KEY", "BREEZE_API_SECRET"))
+    return {"breeze": ok, "broker": broker.info()}
+
+
+@app.get("/api/broker")
+def broker_get():
+    from core import broker
+    return broker.info()
+
+
+@app.post("/api/broker")
+def broker_set(broker_id: str = Body(..., embed=True, alias="broker")):
+    """Save the live broker (breeze | mirae). Takes effect after a TickLens restart."""
+    from core import broker
+    if broker.info()["pinned_by_env"]:
+        raise HTTPException(400, "LIVE_BROKER is set in .env; change it there")
+    try:
+        return broker.save_choice(broker_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/scripts")

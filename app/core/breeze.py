@@ -34,7 +34,10 @@ from .engine import Tick
 
 log = logging.getLogger("ltv.breeze")
 ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / "cache" / "breeze"
+from .broker import active_broker
+
+# per-broker cache (names, history chunks, index-volume snapshots, constituent lists): never mixed between brokers
+CACHE = ROOT / "cache" / ("mirae" if active_broker() == "mirae" else "breeze")
 IST = "Asia/Kolkata"
 
 # Breeze native candle intervals; other timeframes are resampled from the largest divisor.
@@ -177,6 +180,9 @@ class BreezeHub:
 
     @classmethod
     def get(cls) -> "BreezeHub":
+        if cls is BreezeHub and active_broker() == "mirae":       # switch-broker: same API, Mirae MAPS underneath
+            from .mirae import MiraeHub
+            return MiraeHub.get()
         if cls._inst is None:
             cls._inst = cls()
         return cls._inst
@@ -318,7 +324,7 @@ class BreezeHub:
                 "renewing": login["stage"] != "idle", "login": login, "error": self.last_error or self.feed_error,
                 "feed": {"ok": len(self.subs) - len(self.feed_bad & set(self.subs)), "failed": len(self.feed_bad & set(self.subs)),
                          "error": self.feed_error},
-                "missing": missing_config(ROOT / ".env"), "updated": _token_stamp()}
+                "missing": missing_config(ROOT / ".env"), "updated": _token_stamp(), "broker": "breeze"}
 
     async def call(self, fn: str, **kw):
         """Breeze REST call; an expired session is renewed once and the call retried."""
