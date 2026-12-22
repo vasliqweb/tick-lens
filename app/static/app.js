@@ -1150,7 +1150,7 @@ function openBreeze() {
       : "Connect logs in to ICICI with the user id and password from the Keys page. ICICI sends an OTP to your mobile; enter it here. The new session token is saved in the TickLens database.";
     const opts = (broker?.brokers || []).map((x) => `<option value="${x.id}" ${x.id === (broker.chosen || broker.active) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
     const sw = broker ? `<div class="bz-broker"><label>Live broker <select name="broker" ${broker.pinned_by_env ? "disabled" : ""}>${opts}</select></label>
-      <span class="muted">${broker.pinned_by_env ? "Set by LIVE_BROKER in .env" : broker.restart ? "Saved. Restart TickLens to switch." : "Switching needs a TickLens restart."}</span></div>` : "";
+      <span class="muted">${broker.pinned_by_env ? "Set by LIVE_BROKER in .env" : broker.restart ? `Saved. <button type="button" class="link" data-a="restart">Restart TickLens now</button>` : "Switching needs a TickLens restart."}</span></div>` : "";
     body.innerHTML = `<p>${st}</p>${miss}<p class="muted">${how}</p>${sw}
       <div class="tvl-err">${esc(msg || (busy ? "" : bz.error) || "")}</div>
       <div class="dlg-foot"><button type="button" data-a="keys">Keys</button><button type="button" data-a="log">Activity</button><span class="spacer"></span><button value="cancel">Close</button><button type="button" class="primary" ${busy || bz.missing?.length ? "disabled" : ""}>${bz.connected ? "Reconnect" : "Connect"}</button></div>`;
@@ -1159,7 +1159,7 @@ function openBreeze() {
     body.querySelector('[data-a="log"]').onclick = () => { d.close(); openActivity(); };
     const sel = body.querySelector('select[name="broker"]');
     if (sel) sel.onchange = async () => {
-      try { broker = await bzPost("/api/broker", { broker: sel.value }); paint(broker.restart ? "Saved. Restart TickLens to use the new broker." : ""); }
+      try { broker = await bzPost("/api/broker", { broker: sel.value }); paint(broker.restart ? "" : ""); }
       catch (e) { paint(e.message); }
     };
   };
@@ -1337,6 +1337,22 @@ async function openActivity() {
 }
 window.LTVOpenKeys = openKeys;
 window.LTVOpenActivity = openActivity;
+// Restart TickLens from the page (after a broker switch); reloads the page once the server answers again
+async function restartApp() {
+  const ok = await (window.LTVSettings?.confirm?.("Restart TickLens now? Charts reconnect in a few seconds.") ?? true);
+  if (!ok) return;
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  toast?.("Restarting TickLens…");
+  try { await fetch("/api/restart", { method: "POST" }); } catch { /* the server may already be going down */ }
+  await new Promise((r) => setTimeout(r, 2500));
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch("/api/config", { cache: "no-store" }); if (r.ok) { location.reload(); return; } } catch { /* still down */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  toast?.("TickLens did not come back. Start it again by hand.");
+}
+document.addEventListener("click", (e) => { if (e.target.closest('[data-a="restart"]')) { e.preventDefault(); restartApp(); } });
+window.LTVRestart = restartApp;
 if (!EMBED) { $("#bzBtn").onclick = openBreeze; setInterval(bzStatus, 30000); }
 
 // watchlist with live quotes

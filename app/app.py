@@ -365,6 +365,35 @@ def broker_set(broker_id: str = Body(..., embed=True, alias="broker")):
         raise HTTPException(400, str(e))
 
 
+RESTART_CODE = 75          # run.bat / run.sh start TickLens again when it exits with this code
+
+
+def _restart_process() -> None:
+    """Start this same TickLens command again. Linux/macOS (systemd service included): exec in place, same PID.
+    Windows: run.bat loops on RESTART_CODE; started any other way, a new console window runs the same command."""
+    import subprocess
+    import sys
+    argv = list(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])
+    logging.warning("restarting TickLens: %s", " ".join(argv))
+    if os.environ.get("TICKLENS_LOOP"):
+        os._exit(RESTART_CODE)
+    if os.name != "nt":
+        os.execv(sys.executable, argv)
+    helper = "import subprocess,sys,time; time.sleep(3); sys.exit(subprocess.call(sys.argv[1:]))"
+    subprocess.Popen([sys.executable, "-c", helper, *argv], cwd=os.getcwd(),
+                     creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    os._exit(0)
+
+
+@app.post("/api/restart")
+async def restart(request: Request):
+    """Restart TickLens (e.g. after switching broker). The page reloads itself when it is back."""
+    if not _same_origin(request):
+        raise HTTPException(403, "restart only from the TickLens page")
+    asyncio.get_running_loop().call_later(0.8, _restart_process)
+    return {"restarting": True}
+
+
 @app.get("/api/scripts")
 def list_scripts():
     return _list(BUILTINS, "builtin") + _list(USER, "user")
