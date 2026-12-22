@@ -934,7 +934,8 @@ function renderSymKinds() {
 }
 const mainSrc = () => (S.breezeOk ? "breeze" : "yf");      // NSE names search here on the "All" tab
 function renderSymTabs() {
-  const tabs = [["all", "All"], ...(S.breezeOk ? [["breeze", "Breeze"]] : []), ["yf", "Yahoo"], ["tv", "TV"]];
+  // a live broker (Breeze or Mirae) replaces Yahoo: All = that broker + TradingView
+  const tabs = S.breezeOk ? [["all", "All"], ["breeze", SRC_NAME.breeze], ["tv", "TV"]] : [["all", "All"], ["yf", "Yahoo"], ["tv", "TV"]];
   if (!tabs.some(([k]) => k === symTab)) symTab = "all";
   $("#symTabs").innerHTML = tabs.map(([k, l]) => `<button type="button" data-k="${k}" class="${k === symTab ? "on" : ""}">${l}</button>`).join("");
   renderSymKinds();

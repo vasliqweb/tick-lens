@@ -312,3 +312,18 @@ def test_broker_choice_routes_breezehub(monkeypatch, tmp_path):
     assert isinstance(h, mirae.MiraeHub) and breeze.BreezeHub.get() is h
     with pytest.raises(ValueError):
         broker.save_choice("zerodha")
+
+
+def test_search_uses_mirae_script_master(hub):
+    async def go():
+        hub._master = mirae.build_master(MASTER, today=date(2027, 1, 1))
+        hub.master = lambda: _done(hub._master)
+        eq = await hub.search("RELI")
+        assert eq[0] == {"symbol": "RELIANCE", "name": "RELIANCE INDUSTRIES LTD", "type": "EQ", "exchange": "NSE"}
+        opts = [r["symbol"] for r in await hub.search("NIFTY 24150")]
+        assert opts == ["NIFTY 25FEB27 24150 CE"]
+        assert [r["symbol"] for r in await hub.search("SENSEX", kind="opt")] == ["SENSEX 24JAN27 77400 PE"]
+
+    async def _done(v):
+        return v
+    asyncio.run(go())
