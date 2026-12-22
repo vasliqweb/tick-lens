@@ -58,8 +58,8 @@ user id, password, and the TOTP secret (Trading APIs > Enable TOTP: the secret, 
 
 With the TOTP secret saved there is no daily OTP: TickLens logs in at start-up and every trading morning at 08:35 IST
 (login + TOTP code computed from the secret). The day's token is kept in `cache/mirae/session.json`. Without the secret,
-Connect works like Breeze (Mirae SMSes an OTP, you type it in). Mirae data goes to `data/Mirae/` and `cache/mirae/`,
-never mixed with Breeze. Not available from Mirae: option OI history per strike (Options Positioning needs Breeze),
+Connect works like Breeze (Mirae SMSes an OTP, you type it in). Mirae candles and ticks go to the same `data/Breeze/` store (saved data first); its login/master cache is `cache/mirae/`,
+separate from Breeze logins. Not available from Mirae: option OI history per strike (Options Positioning needs Breeze),
 OI in candles. Data APIs allow 1 call a second, so the first index-volume load is slower than on Breeze.
 
 ## Keys page and activity log (TickLens database)

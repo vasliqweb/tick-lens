@@ -26,10 +26,10 @@ import pandas as pd
 log = logging.getLogger("ltv.store")
 ROOT = Path(__file__).resolve().parent.parent / "data"
 COLS = ["open", "high", "low", "close", "volume"]
-from .broker import active_broker
 
-# "breeze" = the logged-in Indian broker; Mirae MAPS candles get their own folder so two brokers never mix
-FOLDER = {"breeze": "Mirae" if active_broker() == "mirae" else "Breeze", "tv": "TV", "yf": "YAHOO", "sim": "SIM"}
+# "breeze" = the logged-in Indian broker (Breeze or Mirae MAPS). Both share data/Breeze (user rule): candles and ticks
+# already saved are used first, only missing days/minutes come from whichever broker is active.
+FOLDER = {"breeze": "Breeze", "tv": "TV", "yf": "YAHOO", "sim": "SIM"}
 # timeframes built from 1m candles, and the calendar days shown on first load / added per scroll-back
 CACHED_TF = {60: 4, 180: 7, 300: 10, 900: 25}
 # how far back each source can serve 1m candles (calendar days); None = no fixed limit
