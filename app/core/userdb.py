@@ -229,10 +229,30 @@ def env_leftovers(path: Path = None) -> List[str]:
     return sorted(k for k, v in env.items() if k in CRED_KEYS and v)
 
 
+def migrate_trades() -> int:
+    """One-time copy of the existing paper trades (data/paper/trades.json) into the database. trades.json stays the
+    source of truth for trades and P&L; nothing in it is changed."""
+    with _lock:
+        if _db().execute("SELECT 1 FROM trades LIMIT 1").fetchone():
+            return 0
+    from . import paper
+    trades = paper.load()
+    if not trades:
+        return 0
+    n = record_trades(trades)
+    log_activity("system", "trades.migrate", "", {"trades": len(trades), "events": n})
+    return len(trades)
+
+
 def startup() -> dict:
     imported = import_env()
     apply_env()
-    return {"imported": imported}
+    try:
+        migrated = migrate_trades()
+    except Exception:  # pragma: no cover - never block start-up
+        log.exception("trade migration failed")
+        migrated = 0
+    return {"imported": imported, "migrated_trades": migrated}
 
 
 # ------------------------------------------------------------ activity

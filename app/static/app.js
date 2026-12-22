@@ -1271,7 +1271,7 @@ const ACT_WORDS = [
   [/^POST \/api\/prefetch$/, "Started data download"],
   [/^load$/, "Opened chart"], [/^replay_start$/, "Started bar replay"], [/^set_indicator$/, "Added / changed indicator"],
   [/^remove_indicator$/, "Removed indicator"], [/^watch$/, "Watchlist changed"], [/^depth$/, "Market depth"],
-  [/^credentials\.update$/, "Saved keys"], [/^credentials\.import_env$/, "Imported keys from .env"],
+  [/^credentials\.update$/, "Saved keys"], [/^credentials\.import_env$/, "Imported keys from .env"], [/^trades\.migrate$/, "Copied existing paper trades to database"], [/^trades\.migrate$/, "Copied existing paper trades to database"],
   [/^mirae\.login$/, "Mirae logged in"], [/^mirae\.login_failed$/, "Mirae login failed"],
 ];
 const ACT_AREA = { ui: "You", ws: "Chart", system: "System" };

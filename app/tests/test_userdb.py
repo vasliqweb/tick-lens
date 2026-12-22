@@ -94,3 +94,20 @@ def test_api_never_returns_values_and_logs_actions(db, monkeypatch):
     assert otp["detail"]["body"] == {"otp": "***"} and "654321" not in str(acts)
     assert any(a["action"] == "credentials.update" for a in acts)
     assert not any(a["action"].startswith("PUT /api/creds") for a in acts)   # logged once, by key name only
+
+
+def test_existing_paper_trades_copied_once_and_left_unchanged(db, monkeypatch):
+    import json
+    from core import paper
+    store = db / "trades.json"
+    trades = [{"id": "t1", "symbol": "NIFTY", "status": "closed", "pnl": 1234.5, "createdAt": 1.0,
+               "events": [{"t": 1.0, "e": "created"}, {"t": 2.0, "e": "filled", "price": 100}, {"t": 3.0, "e": "closed", "price": 120}]},
+              {"id": "t2", "symbol": "BANKNIFTY", "status": "open", "createdAt": 4.0, "events": [{"t": 4.0, "e": "created"}]}]
+    store.write_text(json.dumps(trades))
+    before = store.read_bytes()
+    monkeypatch.setattr(paper, "STORE", store)
+    assert userdb.startup()["migrated_trades"] == 2
+    assert store.read_bytes() == before                         # trades.json (and P&L) untouched
+    assert [e["event"] for e in userdb.trade_events(trade_id="t1")] == ["closed", "filled", "created"]
+    assert userdb.migrate_trades() == 0                         # only once
+    assert userdb.activity()[0]["action"] == "trades.migrate"
